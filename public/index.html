@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="tailherdr">
+<meta name="theme-color" content="#0b0d10">
+<title>tailherdr</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="vendor/xterm.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <main id="term-wrap">
+    <div id="term"></div>
+    <div id="overlay" hidden>
+      <p id="overlay-msg"></p>
+      <button id="overlay-btn" type="button" hidden>Reconnect</button>
+    </div>
+  </main>
+
+  <nav id="keys" aria-label="Terminal keys"></nav>
+
+  <section id="composer" aria-label="Prompt composer">
+    <button id="target" type="button" aria-haspopup="dialog">
+      <span id="target-dot" class="dot"></span>
+      <span id="target-label">Loading…</span>
+      <span id="target-mode"></span>
+    </button>
+    <div id="thumbs" hidden></div>
+    <div id="input-row">
+      <button id="attach" type="button" class="icon" aria-label="Attach image">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.6"/><path d="M21 15.5l-4.8-4.8a1 1 0 0 0-1.4 0L7 18.5"/></svg>
+      </button>
+      <textarea id="text" rows="1" placeholder="Write a prompt…" autocomplete="off" autocapitalize="sentences" spellcheck="true" enterkeyhint="enter"></textarea>
+      <button id="send" type="button" class="icon primary" aria-label="Send" disabled>
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg>
+      </button>
+    </div>
+  </section>
+</div>
+
+<dialog id="picker" aria-label="Choose where prompts go">
+  <header>
+    <h2>Send prompts to</h2>
+    <button id="picker-close" type="button" class="icon" aria-label="Close">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </header>
+  <div id="picker-list"></div>
+</dialog>
+
+<div id="toast" role="status" hidden></div>
+<input id="file" type="file" accept="image/*" multiple hidden>
+
+<script src="vendor/xterm.js"></script>
+<script src="vendor/addon-fit.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

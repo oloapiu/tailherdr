@@ -1,0 +1,456 @@
+#!/usr/bin/env node
+'use strict';
+
+const http = require('node:http');
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { execFile } = require('node:child_process');
+const pty = require('node-pty');
+const { WebSocketServer } = require('ws');
+const { loadConfig } = require('./lib/config');
+const { createGuard } = require('./lib/guard');
+
+let cfg;
+try {
+  cfg = loadConfig(process.env);
+} catch (err) {
+  console.error(`tailherdr: ${err.message}`);
+  process.exit(78);
+}
+const guard = createGuard(cfg);
+
+function log(...args) {
+  console.log(new Date().toISOString(), ...args);
+}
+
+class HttpError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+// ---------------------------------------------------------------- herdr CLI
+
+// herdr refuses to run nested, and the service may have been started from
+// inside a herdr pane, so its own variables never reach child processes.
+function childEnv(extra) {
+  const env = { ...process.env, ...extra };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('HERDR_') || key.startsWith('TAILHERDR_')) delete env[key];
+  }
+  return env;
+}
+
+const sessionArgs = cfg.session ? ['--session', cfg.session] : [];
+
+function herdr(args) {
+  return new Promise((resolve, reject) => {
+    execFile(cfg.herdr, [...sessionArgs, ...args], { env: childEnv(), timeout: 15000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
+      let body = null;
+      for (const out of [stdout, stderr]) {
+        try {
+          body = JSON.parse(out);
+          break;
+        } catch {}
+      }
+      if (body && body.error) {
+        const status = body.error.code === 'server_not_running' ? 503 : 409;
+        return reject(new HttpError(status, body.error.code, body.error.message));
+      }
+      if (err) {
+        const text = (stderr || stdout || err.message).trim().split('\n')[0].slice(0, 300);
+        return reject(new HttpError(502, 'herdr_failed', text));
+      }
+      resolve(body ? body.result : null);
+    });
+  });
+}
+
+let stateCache = null;
+function getState({ fresh = false } = {}) {
+  const now = Date.now();
+  if (!fresh && stateCache && now - stateCache.at < 1000) return stateCache.promise;
+  const promise = herdr(['api', 'snapshot']).then((result) => {
+    const snap = result.snapshot;
+    const workspaces = new Map(snap.workspaces.map((w) => [w.workspace_id, w]));
+    const tabs = new Map(snap.tabs.map((t) => [t.tab_id, t]));
+    return {
+      focused_pane_id: snap.focused_pane_id || null,
+      panes: snap.panes.map((p) => {
+        const w = workspaces.get(p.workspace_id) || {};
+        const t = tabs.get(p.tab_id) || {};
+        return {
+          pane_id: p.pane_id,
+          workspace: w.label || p.workspace_id,
+          workspace_number: w.number || null,
+          tab_number: (w.tab_count || 1) > 1 ? t.number || null : null,
+          agent: p.agent || null,
+          status: p.agent ? p.agent_status : null,
+          title: p.terminal_title_stripped || '',
+          cwd: p.foreground_cwd || p.cwd || '',
+        };
+      }),
+    };
+  });
+  stateCache = { at: now, promise };
+  promise.catch(() => {
+    if (stateCache && stateCache.promise === promise) stateCache = null;
+  });
+  return promise;
+}
+
+// ---------------------------------------------------------------- uploads
+
+const UPLOAD_NAME = /^img-\d{8}-\d{6}-[0-9a-f]{8}\.(png|jpg|gif|webp)$/;
+
+function sniffImage(buf) {
+  if (buf.length < 12) return null;
+  if (buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png';
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
+  const head = buf.subarray(0, 12).toString('latin1');
+  if (head.startsWith('GIF87a') || head.startsWith('GIF89a')) return 'gif';
+  if (head.startsWith('RIFF') && head.slice(8) === 'WEBP') return 'webp';
+  return null;
+}
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new HttpError(413, 'too_large', `Larger than the ${Math.round(limit / 1024 / 1024)} MB limit`));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function saveUpload(req) {
+  const buf = await readBody(req, cfg.maxUploadBytes);
+  const ext = sniffImage(buf);
+  if (!ext) throw new HttpError(415, 'not_an_image', 'Only PNG, JPEG, GIF and WebP images are accepted');
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const name = `img-${stamp}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+  await fsp.mkdir(cfg.uploadDir, { recursive: true, mode: 0o700 });
+  await fsp.writeFile(path.join(cfg.uploadDir, name), buf, { mode: 0o600, flag: 'wx' });
+  return { name, path: path.join(cfg.uploadDir, name) };
+}
+
+async function sweepUploads() {
+  let names;
+  try {
+    names = await fsp.readdir(cfg.uploadDir);
+  } catch {
+    return;
+  }
+  const cutoff = Date.now() - cfg.uploadTtlMs;
+  for (const name of names) {
+    if (!UPLOAD_NAME.test(name)) continue;
+    const file = path.join(cfg.uploadDir, name);
+    try {
+      if ((await fsp.stat(file)).mtimeMs < cutoff) await fsp.unlink(file);
+    } catch {}
+  }
+}
+
+// ---------------------------------------------------------------- composer
+
+// Everything below 0x20 except tab and newline is dropped, so pasted text
+// cannot smuggle escape sequences (or an end-of-paste marker) into a pane.
+function cleanText(text) {
+  return text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+}
+
+async function sendPrompt(body) {
+  if (!body || typeof body.pane_id !== 'string' || typeof body.text !== 'string') {
+    throw new HttpError(400, 'bad_request', 'pane_id and text are required');
+  }
+  if (body.text.length > 200000) throw new HttpError(413, 'too_large', 'Prompt is too long');
+  const images = body.images === undefined ? [] : body.images;
+  if (!Array.isArray(images) || images.length > 20) throw new HttpError(400, 'bad_request', 'Invalid images list');
+
+  const paths = [];
+  for (const name of images) {
+    if (typeof name !== 'string' || !UPLOAD_NAME.test(name)) throw new HttpError(400, 'bad_request', 'Invalid image name');
+    const file = path.join(cfg.uploadDir, name);
+    if (!fs.existsSync(file)) throw new HttpError(410, 'image_gone', 'An attached image is no longer on disk');
+    paths.push(file);
+  }
+
+  let text = [cleanText(body.text).trim(), ...paths].filter(Boolean).join(' ');
+  if (!text) throw new HttpError(400, 'empty', 'Nothing to send');
+
+  const state = await getState({ fresh: true });
+  const pane = state.panes.find((p) => p.pane_id === body.pane_id);
+  if (!pane) throw new HttpError(404, 'pane_not_found', 'That pane no longer exists');
+
+  if (pane.agent) {
+    // `herdr agent prompt` has no end-of-options marker, so a prompt that
+    // starts with a dash would be parsed as a flag.
+    if (text.startsWith('-')) text = ' ' + text;
+    await herdr(['agent', 'prompt', pane.pane_id, text]);
+  } else {
+    await herdr(['pane', 'send-text', pane.pane_id, text]);
+    await herdr(['pane', 'send-keys', pane.pane_id, 'enter']);
+  }
+  stateCache = null;
+  return { ok: true, pane_id: pane.pane_id, agent: pane.agent };
+}
+
+// ---------------------------------------------------------------- http
+
+const ROOT = __dirname;
+const STATIC = {
+  '/': ['public/index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['public/app.js', 'text/javascript; charset=utf-8'],
+  '/style.css': ['public/style.css', 'text/css; charset=utf-8'],
+  '/icon.svg': ['public/icon.svg', 'image/svg+xml'],
+  '/manifest.webmanifest': ['public/manifest.webmanifest', 'application/manifest+json'],
+  '/vendor/xterm.js': ['node_modules/@xterm/xterm/lib/xterm.js', 'text/javascript; charset=utf-8'],
+  '/vendor/xterm.css': ['node_modules/@xterm/xterm/css/xterm.css', 'text/css; charset=utf-8'],
+  '/vendor/addon-fit.js': ['node_modules/@xterm/addon-fit/lib/addon-fit.js', 'text/javascript; charset=utf-8'],
+};
+
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': [
+    "default-src 'none'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' blob: data:",
+    "connect-src 'self'",
+    "manifest-src 'self'",
+    "font-src 'self'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join('; '),
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'Cache-Control': 'no-store',
+};
+
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(body));
+}
+
+async function route(req, res, ctx) {
+  const { pathname } = ctx;
+
+  if (pathname.startsWith('/api/')) {
+    if (!guard.sameOrigin(req)) throw new HttpError(403, 'cross_origin', 'Cross-origin request refused');
+
+    if (pathname === '/api/state' && req.method === 'GET') {
+      return sendJson(res, 200, await getState());
+    }
+    if (pathname === '/api/send' && req.method === 'POST') {
+      const raw = await readBody(req, 1024 * 1024);
+      let body;
+      try {
+        body = JSON.parse(raw.toString('utf8'));
+      } catch {
+        throw new HttpError(400, 'bad_request', 'Body must be JSON');
+      }
+      return sendJson(res, 200, await sendPrompt(body));
+    }
+    if (pathname === '/api/upload' && req.method === 'POST') {
+      return sendJson(res, 200, await saveUpload(req));
+    }
+    throw new HttpError(404, 'not_found', 'Not found');
+  }
+
+  const entry = STATIC[pathname];
+  if (!entry || (req.method !== 'GET' && req.method !== 'HEAD')) throw new HttpError(404, 'not_found', 'Not found');
+  const data = await fsp.readFile(path.join(ROOT, entry[0]));
+  res.writeHead(200, { 'Content-Type': entry[1], 'Content-Length': data.length });
+  res.end(req.method === 'HEAD' ? undefined : data);
+}
+
+const server = http.createServer((req, res) => {
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+  const ctx = guard.check(req);
+  if (!ctx.ok) {
+    log(`denied http (${ctx.why}) ${req.method}`);
+    res.writeHead(ctx.status, { 'Content-Type': 'text/plain' });
+    res.end(ctx.status === 404 ? 'Not found\n' : 'Forbidden\n');
+    return;
+  }
+  route(req, res, ctx).catch((err) => {
+    const status = err.status || 500;
+    if (status >= 500) log('error', req.method, ctx.pathname, err.message);
+    if (res.headersSent) return res.destroy();
+    sendJson(res, status, { error: { code: err.code || 'internal', message: err.status ? err.message : 'Internal error' } });
+  });
+});
+
+// ---------------------------------------------------------------- terminal
+
+const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
+const clients = new Set();
+
+function clampInt(value, min, max, fallback) {
+  const n = Number.parseInt(value, 10);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+
+server.on('upgrade', (req, socket, head) => {
+  const ctx = guard.check(req);
+  const refuse = (why) => {
+    log(`denied ws (${why})`);
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+  };
+  if (!ctx.ok) return refuse(ctx.why);
+  if (ctx.pathname !== '/pty') return refuse('path');
+  if (!guard.sameOrigin(req)) return refuse('origin');
+  wss.handleUpgrade(req, socket, head, (ws) => attach(ws, ctx.query));
+});
+
+async function attach(ws, query) {
+  const finish = (code, message) => {
+    try {
+      ws.send(JSON.stringify({ type: 'end', message }));
+    } catch {}
+    ws.close(code, message.slice(0, 100));
+  };
+
+  if (clients.size >= cfg.maxClients) return finish(4003, 'Too many open terminals');
+
+  // Bare `herdr` would start a server if none is running, and that server
+  // would then live and die with this service. Only ever attach.
+  try {
+    await getState({ fresh: true });
+  } catch (err) {
+    return finish(4002, err.code === 'server_not_running' ? 'herdr is not running on this machine' : `herdr: ${err.message}`);
+  }
+  if (ws.readyState !== ws.OPEN) return;
+
+  let term;
+  try {
+    term = pty.spawn(cfg.herdr, sessionArgs, {
+      name: 'xterm-256color',
+      cols: clampInt(query.get('cols'), 10, 500, 80),
+      rows: clampInt(query.get('rows'), 5, 300, 24),
+      cwd: process.env.HOME || '/',
+      env: childEnv({ TERM: 'xterm-256color', COLORTERM: 'truecolor' }),
+      encoding: null,
+    });
+  } catch (err) {
+    log('pty spawn failed', err.message);
+    return finish(4002, 'Could not start herdr');
+  }
+
+  const client = { ws, term, alive: true };
+  clients.add(client);
+  log(`terminal attached (${clients.size} open)`);
+
+  let paused = false;
+  term.onData((data) => {
+    if (ws.readyState !== ws.OPEN) return;
+    ws.send(data, { binary: true });
+    if (!paused && ws.bufferedAmount > 2 * 1024 * 1024) {
+      paused = true;
+      term.pause();
+      const timer = setInterval(() => {
+        if (ws.readyState !== ws.OPEN) return clearInterval(timer);
+        if (ws.bufferedAmount < 256 * 1024) {
+          clearInterval(timer);
+          paused = false;
+          term.resume();
+        }
+      }, 50);
+    }
+  });
+
+  term.onExit(() => {
+    if (ws.readyState === ws.OPEN) finish(4001, 'Detached from herdr');
+  });
+
+  ws.on('pong', () => {
+    client.alive = true;
+  });
+
+  ws.on('message', (data, isBinary) => {
+    if (isBinary) return;
+    let msg;
+    try {
+      msg = JSON.parse(data.toString('utf8'));
+    } catch {
+      return;
+    }
+    if (msg.type === 'input' && typeof msg.data === 'string') {
+      term.write(msg.binary ? Buffer.from(msg.data, 'binary') : msg.data);
+    } else if (msg.type === 'resize') {
+      try {
+        term.resize(clampInt(msg.cols, 10, 500, 80), clampInt(msg.rows, 5, 300, 24));
+      } catch {}
+    } else if (msg.type === 'ping') {
+      ws.send(JSON.stringify({ type: 'pong' }));
+    }
+  });
+
+  ws.on('close', () => {
+    clients.delete(client);
+    try {
+      term.kill();
+    } catch {}
+    log(`terminal closed (${clients.size} open)`);
+  });
+  ws.on('error', () => ws.terminate());
+}
+
+// A phone that goes to sleep leaves a half-open socket; drop those so their
+// herdr clients don't linger.
+setInterval(() => {
+  for (const client of clients) {
+    if (!client.alive) {
+      client.ws.terminate();
+      continue;
+    }
+    client.alive = false;
+    try {
+      client.ws.ping();
+    } catch {}
+  }
+}, 30000).unref();
+
+// ---------------------------------------------------------------- start
+
+sweepUploads();
+setInterval(sweepUploads, 6 * 60 * 60 * 1000).unref();
+
+function shutdown() {
+  for (const client of clients) client.ws.close(1001, 'Server restarting');
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 1500).unref();
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+server.on('error', (err) => {
+  console.error(`tailherdr: ${err.message}`);
+  process.exit(1);
+});
+
+if (cfg.listen.path) {
+  try {
+    fs.unlinkSync(cfg.listen.path);
+  } catch {}
+  process.umask(0o077);
+  server.listen(cfg.listen.path, () => log(`listening on unix:${cfg.listen.path}`));
+} else {
+  server.listen(cfg.listen.port, cfg.listen.host, () => log(`listening on ${cfg.listen.host}:${cfg.listen.port}`));
+}
