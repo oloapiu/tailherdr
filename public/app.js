@@ -46,6 +46,10 @@
   term.loadAddon(fit);
   term.open($('term'));
 
+  const wrap = $('term-wrap');
+  const termEl = $('term');
+  const text = $('text');
+
   // Typing happens in the composer, so tapping the terminal should not raise
   // the phone keyboard unless it has been switched on from the key strip.
   let keyboardOn = false;
@@ -66,6 +70,13 @@
   let retryTimer = 0;
   let endMessage = '';
   let pongTimer = 0;
+  let lastTermInput = 0;
+
+  // The pane this page's herdr client is showing. herdr keeps one shared
+  // "focused pane" for all clients, but each client has its own view: a fresh
+  // client opens on the shared focus and moves it when it navigates. Undefined
+  // until the first state arrives after attaching.
+  let shownFocus;
 
   function overlay(message, withButton) {
     $('overlay').hidden = !message;
@@ -93,9 +104,11 @@
 
     sock.onopen = () => {
       retry = 0;
+      shownFocus = undefined;
       term.reset();
       overlay(null);
       sendCtl({ type: 'resize', cols: term.cols, rows: term.rows });
+      refreshState();
     };
 
     sock.onmessage = (ev) => {
@@ -125,6 +138,19 @@
     };
   }
 
+  // Replaces this page's herdr client with a fresh one, which opens on the
+  // shared focus.
+  function reattach() {
+    if (ws) {
+      const old = ws;
+      ws = null;
+      old.onclose = old.onmessage = null;
+      old.close();
+    }
+    shownFocus = undefined;
+    connect();
+  }
+
   // After the phone sleeps the socket can look open while being dead.
   function checkAlive() {
     if (!ws || ws.readyState > WebSocket.OPEN) return connect();
@@ -140,10 +166,10 @@
     connect();
   });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) {
-      checkAlive();
-      refreshState();
-    }
+    if (document.hidden) return;
+    lastActivity = Date.now();
+    checkAlive();
+    refreshState();
   });
   window.addEventListener('pageshow', checkAlive);
   window.addEventListener('online', checkAlive);
@@ -159,6 +185,7 @@
   }
 
   function sendInput(data, binary) {
+    lastTermInput = Date.now();
     sendCtl(binary ? { type: 'input', data, binary: true } : { type: 'input', data });
   }
 
@@ -178,12 +205,7 @@
     sendInput(data);
   });
   term.onBinary((data) => sendInput(data, true));
-
-  let resizeTimer = 0;
-  term.onResize(({ cols, rows }) => {
-    clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => sendCtl({ type: 'resize', cols, rows }), 80);
-  });
+  term.onResize(({ cols, rows }) => sendCtl({ type: 'resize', cols, rows }));
 
   // `prefix` is herdr's prefix key. Change `seq` here if yours is not
   // ctrl+space (herdr's default is ctrl+b, which would be '\x02').
@@ -216,7 +238,7 @@
       fontSize = clamp(fontSize + (key.action === 'bigger' ? 1 : -1), 8, 24);
       store.set('fontSize', String(fontSize));
       term.options.fontSize = fontSize;
-      return refit();
+      return fitNow();
     }
 
     let out;
@@ -260,27 +282,40 @@
   // herdr captures the mouse, so the wheel scrolls its panes. Phones have no
   // wheel: turn a vertical drag into wheel events and let xterm.js encode them.
   (() => {
-    const el = $('term');
+    const SLOP = 12;
+    let startX = 0;
+    let startY = 0;
     let lastY = null;
     let acc = 0;
-    let moved = false;
+    let scrolling = false;
 
-    el.addEventListener('touchstart', (ev) => {
-      lastY = ev.touches.length === 1 ? ev.touches[0].clientY : null;
+    termEl.addEventListener('touchstart', (ev) => {
+      scrolling = false;
       acc = 0;
-      moved = false;
+      if (ev.touches.length !== 1) return (lastY = null);
+      startX = ev.touches[0].clientX;
+      startY = lastY = ev.touches[0].clientY;
     }, { passive: true });
 
-    el.addEventListener('touchmove', (ev) => {
+    termEl.addEventListener('touchmove', (ev) => {
       if (lastY === null || ev.touches.length !== 1) return;
       const touch = ev.touches[0];
+      if (!scrolling) {
+        // A sloppy tap or a sideways swipe is not a scroll.
+        const dx = Math.abs(touch.clientX - startX);
+        const dy = Math.abs(touch.clientY - startY);
+        if (dy < SLOP || dy < dx) return;
+        scrolling = true;
+        lastY = touch.clientY;
+        // Reading takes over from writing: put the keyboard away.
+        if (composing) text.blur();
+      }
       acc += lastY - touch.clientY;
       lastY = touch.clientY;
-      const cell = Math.max(8, el.clientHeight / term.rows);
+      const cell = Math.max(8, termEl.clientHeight / term.rows);
       while (Math.abs(acc) >= cell) {
         const dir = Math.sign(acc);
         acc -= dir * cell;
-        moved = true;
         // One line per event; pixel deltas get damped as trackpad input.
         term.element.dispatchEvent(new WheelEvent('wheel', {
           deltaY: dir,
@@ -294,39 +329,103 @@
       ev.preventDefault();
     }, { passive: false });
 
-    // A drag must not also count as a tap on whatever is under the finger.
-    el.addEventListener('touchend', (ev) => {
-      if (moved) ev.preventDefault();
+    termEl.addEventListener('touchend', (ev) => {
       lastY = null;
+      if (scrolling) {
+        // A drag must not also count as a tap on whatever is under the finger.
+        ev.preventDefault();
+      } else if (composing) {
+        // First tap while writing only puts the keyboard away; it should not
+        // also click something in herdr that was half hidden a moment ago.
+        ev.preventDefault();
+        text.blur();
+      }
     }, { passive: false });
   })();
 
   // ------------------------------------------------------------ layout
 
-  let fitFrame = 0;
-  function refit() {
-    cancelAnimationFrame(fitFrame);
-    fitFrame = requestAnimationFrame(() => {
-      try {
-        fit.fit();
-      } catch {}
-    });
+  // While the composer is open the terminal keeps its size and is anchored to
+  // the bottom of the shrinking space, so the keyboard covers its top rows
+  // instead of forcing herdr to re-wrap everything (twice per message, and on
+  // the computer's screen too).
+  let composing = false;
+  let pinnedHeight = 0;
+  let fitTimer = 0;
+  let unpinTimer = 0;
+  let lastWidth = window.innerWidth;
+
+  function fitNow() {
+    clearTimeout(fitTimer);
+    if (pinnedHeight) return;
+    try {
+      fit.fit();
+    } catch {}
+  }
+
+  // The keyboard animates the viewport through many sizes; resize once at the end.
+  function scheduleFit() {
+    clearTimeout(fitTimer);
+    fitTimer = setTimeout(fitNow, 120);
+  }
+
+  function pin() {
+    clearTimeout(unpinTimer);
+    if (pinnedHeight) return;
+    pinnedHeight = termEl.clientHeight;
+    if (!pinnedHeight) return;
+    termEl.style.top = 'auto';
+    termEl.style.height = pinnedHeight + 'px';
+  }
+
+  function unpin() {
+    clearTimeout(unpinTimer);
+    if (!pinnedHeight) return;
+    pinnedHeight = 0;
+    termEl.style.top = '';
+    termEl.style.height = '';
+    fitNow();
+  }
+
+  // Once the composer has closed, let go as soon as the space is back to what
+  // it was (no resize needed), or when the layout has been still for a while.
+  function settleUnpin() {
+    if (!pinnedHeight || composing) return;
+    if (wrap.clientHeight >= pinnedHeight - 1) return unpin();
+    clearTimeout(unpinTimer);
+    unpinTimer = setTimeout(unpin, 700);
+  }
+
+  function onSpaceChanged() {
+    if (pinnedHeight) settleUnpin();
+    else scheduleFit();
   }
 
   function layout() {
     const vv = window.visualViewport;
     const app = $('app');
-    app.style.height = (vv ? vv.height : window.innerHeight) + 'px';
+    const height = vv ? vv.height : window.innerHeight;
+    app.style.height = height + 'px';
     app.style.top = (vv ? vv.offsetTop : 0) + 'px';
-    refit();
+    // About five lines, but never more than 40% of what the keyboard leaves.
+    app.style.setProperty('--composer-max', Math.round(Math.min(130, height * 0.4)) + 'px');
+    onSpaceChanged();
   }
 
   if (window.visualViewport) {
     visualViewport.addEventListener('resize', layout);
     visualViewport.addEventListener('scroll', layout);
   }
-  window.addEventListener('resize', layout);
-  new ResizeObserver(refit).observe($('term-wrap'));
+  window.addEventListener('resize', () => {
+    if (window.innerWidth !== lastWidth) {
+      // Rotation changes the column count; that cannot wait for the composer.
+      lastWidth = window.innerWidth;
+      text.blur();
+      unpin();
+    }
+    layout();
+  });
+  new ResizeObserver(onSpaceChanged).observe(wrap);
 
   // ------------------------------------------------------------ api
 
@@ -351,104 +450,74 @@
     return data;
   }
 
-  // ------------------------------------------------------------ target
+  // ------------------------------------------------------------ herdr state
 
-  let state = { focused_pane_id: null, panes: [] };
+  let state = { focused_pane_id: null, focused_area: null, panes: [] };
   let stateError = '';
-  let pinned = store.get('pinned', '') || null;
+  let lastActivity = 0;
+  let lastClaim = 0;
 
   function paneName(p) {
-    let where = p.workspace;
-    if (p.workspace_number) where = `${p.workspace_number} ${where}`;
-    if (p.tab_number) where += ` / tab ${p.tab_number}`;
-    return `${where} · ${p.agent || 'shell'}`;
+    return `${p.workspace} · ${p.agent || 'shell'}`;
   }
 
   function currentTarget() {
-    const id = pinned || state.focused_pane_id;
-    return state.panes.find((p) => p.pane_id === id) || null;
-  }
-
-  function dotClass(p) {
-    return 'dot ' + (p ? (p.agent ? p.status || '' : 'shell') : '');
+    return state.panes.find((p) => p.pane_id === state.focused_pane_id) || null;
   }
 
   function renderTarget() {
     const target = currentTarget();
-    $('target-dot').className = dotClass(target);
-    $('target-label').textContent = target ? paneName(target) : stateError || 'No pane focused';
-    $('target-mode').textContent = target ? (pinned ? 'pinned' : 'focused') : '';
+    text.placeholder = target ? `Message ${paneName(target)}` : stateError || 'No pane focused';
     updateSend();
   }
 
+  // herdr sizes a tab for whichever client last typed in it or resized.
+  // Prompts sent from the composer are neither, so after a keypress on the
+  // computer the tab stays computer-sized and this page shows a cropped corner
+  // of it, without the newest lines. Nudging the size takes the tab back.
+  function claimSize() {
+    const area = state.focused_area;
+    if (!area || (area.width <= term.cols && area.height <= term.rows)) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN || Date.now() - lastClaim < 1500) return;
+    lastClaim = Date.now();
+    const { cols, rows } = term;
+    sendCtl({ type: 'resize', cols, rows: rows - 1 });
+    setTimeout(() => sendCtl({ type: 'resize', cols: term.cols, rows: term.rows }), 60);
+  }
+
+  // Returns true if this page had to re-attach because focus moved elsewhere.
   async function refreshState() {
+    let moved = false;
     try {
       state = await api('GET', 'api/state');
       stateError = '';
-      if (pinned && !state.panes.some((p) => p.pane_id === pinned)) setPinned(null);
+      const focus = state.focused_pane_id;
+      if (shownFocus === undefined || Date.now() - lastTermInput < 4000) {
+        shownFocus = focus;
+      } else if (focus !== shownFocus) {
+        // Focus changed without any input from this page, so it was changed on
+        // another screen and this view is now showing something else. Prompts
+        // go to the shared focus: follow it rather than send somewhere unseen.
+        moved = true;
+        reattach();
+      }
     } catch (err) {
-      state = { focused_pane_id: null, panes: [] };
+      state = { focused_pane_id: null, focused_area: null, panes: [] };
       stateError = err.message;
     }
     renderTarget();
-    if ($('picker').open) renderPicker();
+    // Only while this page is in use: an open but idle page must not keep
+    // taking the size away from someone typing at the computer.
+    if (!moved && Date.now() - lastActivity < 4000) claimSize();
+    return moved;
   }
 
-  function setPinned(id) {
-    pinned = id;
-    store.set('pinned', id || '');
-    renderTarget();
+  function noteActivity() {
+    lastActivity = Date.now();
+    claimSize();
   }
-
-  function pickRow(name, sub, dot, isCurrent, onPick) {
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'pick' + (isCurrent ? ' current' : '');
-    const mark = document.createElement('span');
-    mark.className = dot;
-    const body = document.createElement('span');
-    body.className = 'body';
-    const title = document.createElement('div');
-    title.className = 'name';
-    title.textContent = name;
-    const detail = document.createElement('div');
-    detail.className = 'sub';
-    detail.textContent = sub;
-    body.append(title, detail);
-    row.append(mark, body);
-    row.addEventListener('click', () => {
-      onPick();
-      $('picker').close();
-    });
-    return row;
-  }
-
-  function renderPicker() {
-    const list = $('picker-list');
-    list.textContent = '';
-    const focused = state.panes.find((p) => p.pane_id === state.focused_pane_id);
-    list.append(pickRow(
-      'Follow focus',
-      focused ? `Now: ${paneName(focused)}` : 'Whichever pane is focused in herdr',
-      dotClass(focused),
-      !pinned,
-      () => setPinned(null),
-    ));
-    for (const p of state.panes) {
-      const sub = [p.agent ? p.status : '', p.title || p.cwd].filter(Boolean).join(' · ');
-      list.append(pickRow(paneName(p), sub, dotClass(p), pinned === p.pane_id, () => setPinned(p.pane_id)));
-    }
-  }
-
-  $('target').addEventListener('click', () => {
-    renderPicker();
-    $('picker').showModal();
-    refreshState();
-  });
-  $('picker-close').addEventListener('click', () => $('picker').close());
-  $('picker').addEventListener('click', (ev) => {
-    if (ev.target === $('picker')) $('picker').close();
-  });
+  document.addEventListener('pointerdown', noteActivity, true);
+  document.addEventListener('keydown', noteActivity, true);
 
   setInterval(() => {
     if (!document.hidden) refreshState();
@@ -482,10 +551,25 @@
     });
   }
 
-  function renderThumbs() {
-    const box = $('thumbs');
-    box.textContent = '';
-    box.hidden = attachments.length === 0;
+  // Nothing about attachments takes up layout space: the picture button shows
+  // how many there are, and tapping it opens a tray to review or remove them.
+  function setTray(open) {
+    $('tray').hidden = !open;
+    $('attach').setAttribute('aria-expanded', String(open));
+  }
+
+  function renderAttachments() {
+    const count = attachments.length;
+    const badge = $('attach-count');
+    badge.hidden = count === 0;
+    badge.textContent = String(count);
+    badge.classList.toggle('pending', attachments.some((a) => !a.name));
+    $('attach').classList.toggle('has', count > 0);
+    $('attach').setAttribute('aria-label', count === 0 ? 'Attach image' : `${count} image${count === 1 ? '' : 's'} attached`);
+
+    const tray = $('tray');
+    tray.textContent = '';
+    if (count === 0) setTray(false);
     for (const item of attachments) {
       const el = document.createElement('div');
       el.className = 'thumb' + (item.name ? '' : ' pending');
@@ -498,33 +582,49 @@
       remove.setAttribute('aria-label', 'Remove image');
       remove.addEventListener('click', () => removeAttachment(item));
       el.append(img, remove);
-      box.append(el);
+      tray.append(el);
     }
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'thumb add';
+    add.textContent = '+';
+    add.setAttribute('aria-label', 'Attach another image');
+    add.addEventListener('click', () => $('file').click());
+    tray.append(add);
     updateSend();
   }
 
   function removeAttachment(item) {
     attachments = attachments.filter((a) => a !== item);
     URL.revokeObjectURL(item.preview);
-    renderThumbs();
+    renderAttachments();
   }
 
   async function addImage(file) {
     const item = { preview: URL.createObjectURL(file), name: null };
     attachments.push(item);
-    renderThumbs();
+    renderAttachments();
     try {
       const blob = await toUploadable(file);
       const saved = await api('POST', 'api/upload', blob, blob.type);
       item.name = saved.name;
-      renderThumbs();
+      renderAttachments();
     } catch (err) {
       removeAttachment(item);
       toast(err.message, true);
     }
   }
 
-  $('attach').addEventListener('click', () => $('file').click());
+  $('attach').addEventListener('mousedown', (ev) => ev.preventDefault());
+  $('attach').addEventListener('click', () => {
+    if (attachments.length === 0) $('file').click();
+    else setTray($('tray').hidden);
+  });
+  $('tray').addEventListener('mousedown', (ev) => ev.preventDefault());
+  // A touch anywhere else closes the tray.
+  document.addEventListener('pointerdown', (ev) => {
+    if (!$('tray').hidden && !ev.target.closest('#tray, #attach')) setTray(false);
+  }, true);
   $('file').addEventListener('change', (ev) => {
     for (const file of ev.target.files) addImage(file);
     ev.target.value = '';
@@ -532,12 +632,20 @@
 
   // ------------------------------------------------------------ composer
 
-  const text = $('text');
   let sending = false;
 
+  // One line when closed (the draft is kept); grows with the text while open,
+  // up to --composer-max, then scrolls inside.
   function autosize() {
+    if (!composing) {
+      text.style.height = '';
+      text.scrollTop = 0;
+      return;
+    }
+    const atEnd = text.selectionEnd === text.value.length;
     text.style.height = 'auto';
     text.style.height = text.scrollHeight + 2 + 'px';
+    if (atEnd) text.scrollTop = text.scrollHeight;
   }
 
   function updateSend() {
@@ -547,11 +655,13 @@
   }
 
   async function send() {
-    const target = currentTarget();
-    if (!target || $('send').disabled) return;
+    if ($('send').disabled) return;
     sending = true;
     updateSend();
     try {
+      if (await refreshState()) throw new Error('Focus moved on another screen. Check the terminal, then send again.');
+      const target = currentTarget();
+      if (!target) throw new Error(stateError || 'No pane is focused');
       await api('POST', 'api/send', {
         pane_id: target.pane_id,
         text: text.value,
@@ -561,19 +671,32 @@
       store.set('draft', '');
       for (const a of attachments) URL.revokeObjectURL(a.preview);
       attachments = [];
-      renderThumbs();
-      autosize();
+      renderAttachments();
       toast(`Sent to ${paneName(target)}`);
+      // Back to the full terminal to watch the reply.
+      text.blur();
+      autosize();
     } catch (err) {
       toast(err.message, true);
     } finally {
       sending = false;
       updateSend();
-      refreshState();
     }
   }
 
   text.value = store.get('draft', '');
+  text.addEventListener('focus', () => {
+    pin();
+    composing = true;
+    document.body.classList.add('composing');
+    autosize();
+  });
+  text.addEventListener('blur', () => {
+    composing = false;
+    document.body.classList.remove('composing');
+    autosize();
+    settleUnpin();
+  });
   text.addEventListener('input', () => {
     autosize();
     store.set('draft', text.value);
@@ -597,9 +720,8 @@
   // ------------------------------------------------------------ start
 
   renderKeys();
-  autosize();
   layout();
-  // Wait a frame so the first connection asks for the fitted size.
-  requestAnimationFrame(() => requestAnimationFrame(connect));
-  refreshState();
+  fitNow();
+  renderTarget();
+  connect();
 })();

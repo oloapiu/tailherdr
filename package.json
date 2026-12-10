@@ -2,6 +2,7 @@
   "name": "tailherdr",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Use a running herdr session from a phone browser over Tailscale",
   "main": "server.js",
   "scripts": {

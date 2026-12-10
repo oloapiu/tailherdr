@@ -78,8 +78,12 @@ function getState({ fresh = false } = {}) {
     const snap = result.snapshot;
     const workspaces = new Map(snap.workspaces.map((w) => [w.workspace_id, w]));
     const tabs = new Map(snap.tabs.map((t) => [t.tab_id, t]));
+    const layout = snap.layouts.find((l) => l.tab_id === snap.focused_tab_id);
     return {
       focused_pane_id: snap.focused_pane_id || null,
+      // Size herdr currently gives the focused tab. It follows whichever
+      // client last typed or resized, so it can be larger than the phone.
+      focused_area: layout ? { width: layout.area.width, height: layout.area.height } : null,
       panes: snap.panes.map((p) => {
         const w = workspaces.get(p.workspace_id) || {};
         const t = tabs.get(p.tab_id) || {};

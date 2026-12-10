@@ -60,6 +60,7 @@ button {
   flex: 1 1 auto;
   min-height: 0;
   position: relative;
+  overflow: hidden;
 }
 
 #term {
@@ -107,6 +108,8 @@ button {
   border-top: 1px solid var(--line);
 }
 #keys::-webkit-scrollbar { display: none; }
+/* Not needed while writing, and the space is better spent on the terminal. */
+body.composing #keys { display: none; }
 
 #keys button {
   flex: 0 0 auto;
@@ -137,56 +140,37 @@ button {
   gap: 6px;
   padding: 6px 8px calc(8px + env(safe-area-inset-bottom));
   background: var(--panel);
+  position: relative;
 }
 
-#target {
-  align-self: flex-start;
-  max-width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 10px;
-  border-radius: 999px;
-  background: var(--raised);
-  border: 1px solid var(--line);
-  font-size: 13px;
-}
-#target-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-#target-mode { color: var(--muted); flex: 0 0 auto; }
-
-.dot {
-  flex: 0 0 auto;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--muted);
-}
-.dot.idle, .dot.done { background: var(--ok); }
-.dot.working { background: var(--busy); }
-.dot.blocked { background: var(--alert); }
-.dot.shell { background: transparent; border: 1.5px solid var(--muted); }
-
-#thumbs {
+/* Attached images live behind the picture button: a count on the icon, and a
+   tray that floats over the terminal when the icon is tapped. */
+#tray {
+  position: absolute;
+  left: 8px;
+  bottom: calc(100% + 6px);
+  z-index: 5;
+  max-width: calc(100% - 16px);
   display: flex;
   gap: 8px;
+  padding: 8px;
   overflow-x: auto;
-  padding: 2px 0;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
 }
-#thumbs[hidden] { display: none; }
+#tray[hidden] { display: none; }
 
 .thumb {
   position: relative;
   flex: 0 0 auto;
-  width: 56px;
-  height: 56px;
-  border-radius: 8px;
+  width: 64px;
+  height: 64px;
+  border-radius: 10px;
   overflow: hidden;
   border: 1px solid var(--line);
-  background: var(--raised);
+  background: var(--bg);
 }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .thumb.pending img { opacity: 0.35; }
@@ -194,13 +178,38 @@ button {
   position: absolute;
   top: 0;
   right: 0;
-  width: 24px;
-  height: 24px;
-  background: rgba(11, 13, 16, 0.75);
-  border-bottom-left-radius: 8px;
-  font-size: 15px;
-  line-height: 24px;
+  width: 28px;
+  height: 28px;
+  background: rgba(11, 13, 16, 0.8);
+  border-bottom-left-radius: 10px;
+  font-size: 17px;
+  line-height: 28px;
 }
+.thumb.add {
+  display: grid;
+  place-items: center;
+  border-style: dashed;
+  color: var(--muted);
+  font-size: 26px;
+  line-height: 1;
+}
+
+#attach-count {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font: 600 11px/17px system-ui, -apple-system, sans-serif;
+  text-align: center;
+}
+#attach-count[hidden] { display: none; }
+#attach-count.pending { background: var(--muted); }
+#attach.has { color: var(--text); }
 
 #input-row {
   display: flex;
@@ -211,7 +220,8 @@ button {
 #text {
   flex: 1 1 auto;
   min-width: 0;
-  max-height: 30vh;
+  max-height: var(--composer-max, 130px);
+  overflow-y: auto;
   margin: 0;
   padding: 9px 12px;
   border-radius: 12px;
@@ -224,9 +234,19 @@ button {
   outline: none;
 }
 #text:focus { border-color: var(--accent); }
+/* Closed: one unwrapped line of the draft. The tall line box keeps the
+   second line out of the padding, where it would otherwise peek through. */
+body:not(.composing) #text {
+  overflow: hidden;
+  white-space: nowrap;
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: 40px;
+}
 #text::placeholder { color: var(--muted); }
 
 .icon {
+  position: relative;
   flex: 0 0 auto;
   width: 40px;
   height: 40px;
@@ -238,50 +258,6 @@ button {
 .icon:active { background: var(--raised); }
 .icon.primary { background: var(--accent); color: var(--accent-text); }
 .icon.primary:disabled { background: var(--raised); color: var(--muted); cursor: default; }
-
-/* ---- target picker */
-
-#picker {
-  width: min(100vw - 24px, 460px);
-  max-height: min(80vh, 640px);
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: var(--panel);
-  color: var(--text);
-}
-#picker::backdrop { background: rgba(0, 0, 0, 0.55); }
-#picker[open] { display: flex; flex-direction: column; }
-#picker header {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 10px 6px 16px;
-}
-#picker h2 { margin: 0; font-size: 15px; font-weight: 600; }
-#picker-list { overflow-y: auto; padding: 0 8px 10px; }
-
-.pick {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 8px;
-  border-radius: 10px;
-  text-align: left;
-}
-.pick:active { background: var(--raised); }
-.pick.current { background: var(--raised); }
-.pick .body { min-width: 0; flex: 1 1 auto; }
-.pick .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pick .sub {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12.5px;
-  color: var(--muted);
-}
 
 /* ---- toast */
 

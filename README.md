@@ -9,9 +9,13 @@ client, and adds three things a phone needs:
 - **A prompt composer.** Write with the normal phone keyboard (dictation,
   autocorrect) and send the whole prompt at once to an agent or shell pane.
 - **Image attachments.** Pictures are saved on the computer and their paths are
-  added to the prompt, so the agent can read them.
+  added to the prompt, so the agent can read them. The picture button shows how
+  many are attached; tap it to review or remove them.
 - **A key strip.** `esc`, `tab`, arrows, `ctrl`, `alt` and herdr's prefix key,
   which a phone keyboard cannot type. Dragging on the terminal scrolls.
+
+It is a personal tool, developed against iOS Safari and Chromium. Other browsers
+are untested.
 
 ## How it works
 
@@ -48,17 +52,39 @@ a full-screen app.
 
 ## Using it
 
-- The chip above the composer shows where the next prompt goes. By default that
-  is the pane focused in herdr; tap it to pin a specific pane instead.
+- Each screen has its own view in herdr, and typing on a screen goes to the pane
+  that screen shows. The composer can't see the phone's view, so it sends to the
+  pane herdr last switched to, and the placeholder names it ("Message
+  myproject · claude"). Pick a different one with herdr's own switcher.
+- If you switch pane on the computer, the page reconnects and follows, so
+  prompts never go somewhere you can't see. Typing on the computer without
+  switching does not move the phone.
+- While you write, the key strip hides and the terminal keeps its size, with the
+  keyboard covering its top rows. Tap or drag the terminal to put the keyboard
+  away and read; the draft stays in the composer. Sending does the same.
 - Prompts to an agent are submitted with `herdr agent prompt`, which refuses if
   the agent is waiting at an approval dialog. Answer the dialog in the terminal
   (arrows and `⏎` on the key strip) and send again.
 - `ctrl` and `alt` are sticky: tap one, then a key. `keyboard` raises the phone
   keyboard for typing straight into the terminal.
-- `prefix` sends `ctrl+space`. If your herdr prefix is different, change it in
-  the `KEYS` table in `public/app.js`.
-- If the phone and the computer look at the same herdr tab, the tab is sized
-  for whichever touched it last.
+- `prefix` sends herdr's prefix key, the one pressed before a herdr command
+  (`prefix` then `c` opens a tab). It is set to `ctrl+space`; if yours is
+  different, change it in the `KEYS` table in `public/app.js`.
+- herdr sizes a tab for the screen that last typed in it. Touching the page
+  takes the size back for the phone; typing on the computer takes it back there.
+  When the page follows a switch made on the computer it also takes that tab's
+  size, until you type on the computer again.
+
+## Good to know
+
+- herdr must already be running. The service only attaches; it never starts
+  herdr, because a herdr server started by the service would stop with it.
+- It is a systemd user service, so it runs only while you are logged in on the
+  computer.
+- If the phone gets "Forbidden", look at
+  `journalctl --user -u tailherdr -n 20`. A `denied (ip)` line means the device
+  allowlist doesn't match the phone: empty `TAILHERDR_ALLOWED_IPS` in
+  `~/.config/tailherdr/env` and re-run `scripts/install.sh`.
 
 ## Settings
 
@@ -78,8 +104,11 @@ a full-screen app.
 
 ## Security
 
-This is a shell as your user, so the service refuses to start without its access
-settings and checks every request (`lib/guard.js`):
+Whoever passes these checks gets a shell as you. The code has had no independent
+security review; read `lib/guard.js` before trusting it with your machine.
+
+The service refuses to start without its access settings and checks every
+request:
 
 | Check | Stops |
 | --- | --- |
@@ -105,3 +134,7 @@ Limits worth knowing:
 ```sh
 npm test    # request checks and config validation
 ```
+
+## License
+
+MIT
