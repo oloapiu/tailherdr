@@ -14,6 +14,11 @@ client, and adds three things a phone needs:
 - **A key strip.** `esc`, `tab`, arrows, `ctrl`, `alt` and herdr's prefix key,
   which a phone keyboard cannot type. Dragging on the terminal scrolls.
 
+<p>
+  <img src="docs/terminal.png" width="300" alt="The herdr terminal on a phone, with the key strip and the composer below it">
+  <img src="docs/composer.png" width="300" alt="Writing a prompt with two pictures attached; the tray shows them above the composer">
+</p>
+
 It is a personal tool, developed against iOS Safari and Chromium. Other browsers
 are untested.
 
