@@ -47,9 +47,12 @@ function childEnv(extra) {
 
 const sessionArgs = cfg.session ? ['--session', cfg.session] : [];
 
-function herdr(args) {
+// With `text`, a successful call resolves to its output as it is: what a pane
+// printed is never parsed, so it cannot pass for a herdr error.
+function herdr(args, { text = false } = {}) {
   return new Promise((resolve, reject) => {
     execFile(cfg.herdr, [...sessionArgs, ...args], { env: childEnv(), timeout: 15000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (text && !err) return resolve(stdout);
       let body = null;
       for (const out of [stdout, stderr]) {
         try {
@@ -213,6 +216,28 @@ async function sendPrompt(body) {
   return { ok: true, pane_id: pane.pane_id, agent: pane.agent };
 }
 
+// ---------------------------------------------------------------- copy
+
+// herdr keeps about this many lines per pane.
+const READ_LINES = 1000;
+
+// A pane's recent output as plain text, for the page's copy view. Lines that
+// only wrapped because the pane is narrow come back joined, so a long command
+// or link copies in one piece.
+async function readPane(paneId) {
+  if (typeof paneId !== 'string' || !paneId) throw new HttpError(400, 'bad_request', 'pane_id is required');
+  // Checked against the live list, so the id is never read as an option.
+  const state = await getState();
+  if (!state.panes.some((p) => p.pane_id === paneId)) throw new HttpError(404, 'pane_not_found', 'That pane no longer exists');
+  const out = await herdr(['pane', 'read', paneId, '--source', 'recent-unwrapped', '--lines', String(READ_LINES), '--format', 'text'], { text: true });
+  const text = cleanText(out)
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .join('\n')
+    .replace(/^\n+|\n+$/g, '');
+  return { pane_id: paneId, text };
+}
+
 // ---------------------------------------------------------------- http
 
 const ROOT = __dirname;
@@ -260,6 +285,9 @@ async function route(req, res, ctx) {
 
     if (pathname === '/api/state' && req.method === 'GET') {
       return sendJson(res, 200, await getState());
+    }
+    if (pathname === '/api/read' && req.method === 'GET') {
+      return sendJson(res, 200, await readPane(ctx.query.get('pane_id')));
     }
     if (pathname === '/api/send' && req.method === 'POST') {
       const raw = await readBody(req, 1024 * 1024);

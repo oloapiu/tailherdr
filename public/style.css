@@ -10,6 +10,8 @@
   --ok: #4cc38a;
   --busy: #e5a93b;
   --alert: #ef6461;
+  --safe-top: env(safe-area-inset-top);
+  --safe-bottom: env(safe-area-inset-bottom);
   color-scheme: dark;
 }
 
@@ -32,6 +34,32 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* Opened from the Home Screen, iOS gives the page a view shorter than the
+   screen by the height of the status bar (a WebKit bug with viewport-fit=cover)
+   and nothing can be drawn in the band left below it. The home indicator sits
+   in that band, so the page needs no bottom inset of its own there. Nor does
+   it while the keyboard is up. app.js sets both classes. */
+html.short-view,
+html.keyboard {
+  --safe-bottom: 0px;
+}
+/* There iOS also blurs the page for a little way below the status bar. */
+html.under-bar {
+  --safe-top: calc(env(safe-area-inset-top) + 28px);
+}
+/* Measures the large viewport and the top inset for app.js. */
+#lvh {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 100lvh;
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top);
+  visibility: hidden;
+  pointer-events: none;
+}
+
 button {
   font: inherit;
   color: inherit;
@@ -51,7 +79,7 @@ button {
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  padding: var(--safe-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
 
 /* ---- terminal */
@@ -75,6 +103,7 @@ button {
 #overlay {
   position: absolute;
   inset: 0;
+  z-index: 4;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -94,6 +123,111 @@ button {
   color: var(--accent-text);
   font-weight: 600;
 }
+
+/* ---- selecting text in place */
+
+/* A frozen, selectable copy of the terminal's rows, laid exactly over the live
+   terminal. xterm.js switches selection and pointer events off for its rows;
+   the copy switches them back on. */
+#snap {
+  position: absolute;
+  inset: 0;
+  background: var(--bg);
+}
+#snap[hidden] { display: none; }
+#snap::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  pointer-events: none;
+}
+#snap .xterm { cursor: auto; }
+#snap .xterm,
+#snap .xterm * {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: default;
+}
+#snap .xterm-rows { pointer-events: auto !important; }
+#snap ::selection { background: rgba(91, 157, 255, 0.45); }
+
+/* Takes the key strip's place, at the same height, so the terminal underneath
+   keeps its size. */
+body.selecting #keys { display: none; }
+#selbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+}
+#selbar[hidden] { display: none; }
+#selbar button {
+  flex: 0 0 auto;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  font-size: 14px;
+  white-space: nowrap;
+}
+#selbar button:active { background: var(--line); }
+#selbar button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+#selbar button.primary:disabled { background: var(--raised); border-color: var(--line); color: var(--muted); font-weight: 400; }
+#sel-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* ---- links */
+
+#link {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 3;
+  padding: 10px 12px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+#link[hidden] { display: none; }
+/* Away from the finger when the link is in the lower half. */
+#link.top { bottom: auto; top: 8px; }
+#link-url {
+  margin: 0 0 10px;
+  max-height: 5.8em;
+  overflow-y: auto;
+  font: 13px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+#link-actions { display: flex; gap: 8px; }
+#link-actions > * {
+  flex: 1 1 0;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 15px;
+  text-decoration: none;
+}
+#link-open { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
 
 /* ---- key strip */
 
@@ -138,7 +272,7 @@ body.composing #keys { display: none; }
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 6px 8px calc(8px + env(safe-area-inset-bottom));
+  padding: 6px 8px calc(8px + var(--safe-bottom));
   background: var(--panel);
   position: relative;
 }
@@ -259,12 +393,78 @@ body:not(.composing) #text {
 .icon.primary { background: var(--accent); color: var(--accent-text); }
 .icon.primary:disabled { background: var(--raised); color: var(--muted); cursor: default; }
 
+/* ---- copy view */
+
+/* The terminal is drawn by xterm.js and herdr owns the mouse, so nothing in
+   it can be selected. This shows the pane's text as ordinary page text. */
+#copy {
+  position: fixed;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  padding: var(--safe-top) env(safe-area-inset-right) var(--safe-bottom) env(safe-area-inset-left);
+  background: var(--bg);
+}
+#copy[hidden] { display: none; }
+
+#copy header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+#copy h1 {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#copy header button {
+  flex: 0 0 auto;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  font-size: 14px;
+}
+#copy header button:active { background: var(--line); }
+#copy header button:disabled { color: var(--muted); }
+#copy-all { background: var(--accent) !important; border-color: var(--accent) !important; color: var(--accent-text); font-weight: 600; }
+#copy-all:disabled { background: var(--raised) !important; border-color: var(--line) !important; }
+
+#copy-text {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 10px 12px 24px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  font: 13px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+  outline: none;
+}
+#copy-text.note { color: var(--muted); font-family: inherit; font-size: 15px; }
+
 /* ---- toast */
 
 #toast {
   position: fixed;
   left: 50%;
-  top: calc(12px + env(safe-area-inset-top));
+  top: calc(12px + var(--safe-top));
   transform: translateX(-50%);
   max-width: calc(100vw - 32px);
   padding: 9px 14px;

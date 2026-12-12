@@ -4,7 +4,7 @@ Use the [herdr](https://herdr.dev) session running on your computer from your
 phone's browser, over Tailscale.
 
 The page shows the real herdr TUI, attached to your existing session as a second
-client, and adds three things a phone needs:
+client, and adds four things a phone needs:
 
 - **A prompt composer.** Write with the normal phone keyboard (dictation,
   autocorrect) and send the whole prompt at once to an agent or shell pane.
@@ -13,6 +13,9 @@ client, and adds three things a phone needs:
   many are attached; tap it to review or remove them.
 - **A key strip.** `esc`, `tab`, arrows, `ctrl`, `alt` and herdr's prefix key,
   which a phone keyboard cannot type. Dragging on the terminal scrolls.
+- **Copy, paste and links.** Hold a finger on the terminal to freeze the screen
+  as ordinary text you can select and copy; `paste` types the phone's clipboard
+  into the terminal; tapping a web address offers to open it.
 
 <p>
   <img src="docs/terminal.png" width="300" alt="The herdr terminal on a phone, with the key strip and the composer below it">
@@ -72,6 +75,25 @@ a full-screen app.
   (arrows and `⏎` on the key strip) and send again.
 - `ctrl` and `alt` are sticky: tap one, then a key. `keyboard` raises the phone
   keyboard for typing straight into the terminal.
+- The live terminal cannot be selected: it is redrawn many times a second, which
+  would drop a selection, and herdr takes taps as clicks and drags as scrolling.
+  Holding a finger still on it (or `copy` on the key strip) freezes the screen
+  as ordinary page text, with the word under the finger selected. Adjust the
+  selection the way the phone normally does, then tap "Copy". Output keeps
+  arriving underneath; "Done" or a tap elsewhere returns to it.
+- A selection over several rows is copied with wrapped rows put back together:
+  a row break counts as a wrap when the next row's first word would not have
+  fitted on the row above. Real line breaks (lists, code, blank lines) are
+  kept. It is worked out from what is on screen, so it can guess wrong.
+- "All text" in that mode opens the focused pane's last 1000 lines as plain
+  text, with "Copy all". Lines that only wrapped because the phone is narrow
+  come back in one piece there, so use it for anything longer than a screen row.
+- Tapping a web address shows it in full with "Open" and "Copy link"; nothing
+  opens on the first tap. An address that runs to the right edge is taken to
+  continue on the next row, which is a guess: check the address shown. With a
+  mouse, plain clicks go to herdr and ctrl- or cmd-click offers the link.
+- `paste` types the clipboard into the terminal as a single paste, so a shell
+  does not run it line by line. iOS asks to confirm with its own "Paste" bubble.
 - `prefix` sends herdr's prefix key, the one pressed before a herdr command
   (`prefix` then `c` opens a tab). It is set to `ctrl+space`; if yours is
   different, change it in the `KEYS` table in `public/app.js`.
@@ -90,6 +112,9 @@ a full-screen app.
   `journalctl --user -u tailherdr -n 20`. A `denied (ip)` line means the device
   allowlist doesn't match the phone: empty `TAILHERDR_ALLOWED_IPS` in
   `~/.config/tailherdr/env` and re-run `scripts/install.sh`.
+- Opened from the iOS Home Screen, a strip at the bottom of the screen stays
+  empty. iOS gives installed web apps a view shorter than the screen (a WebKit
+  bug) and the page cannot draw there. In Safari the page uses the full height.
 
 ## Settings
 
@@ -132,7 +157,8 @@ Limits worth knowing:
   `TAILHERDR_LISTEN` to a socket path and point Tailscale at it with
   `sudo tailscale serve --bg unix:/path/to.sock` (needs root).
 - Prompt text is stripped of control characters and passed to herdr as a single
-  argument, never through a shell.
+  argument, never through a shell. Pasted clipboard text is stripped the same
+  way.
 
 ## Development
 

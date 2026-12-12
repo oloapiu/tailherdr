@@ -205,7 +205,12 @@
     sendInput(data);
   });
   term.onBinary((data) => sendInput(data, true));
-  term.onResize(({ cols, rows }) => sendCtl({ type: 'resize', cols, rows }));
+  term.onResize(({ cols, rows }) => {
+    // A frozen copy of the old grid would no longer line up.
+    closeSelect();
+    closeLink();
+    sendCtl({ type: 'resize', cols, rows });
+  });
 
   // `prefix` is herdr's prefix key. Change `seq` here if yours is not
   // ctrl+space (herdr's default is ctrl+b, which would be '\x02').
@@ -223,6 +228,8 @@
     { label: 'ctrl', mod: 'ctrl' },
     { label: 'alt', mod: 'alt' },
     { gap: true },
+    { label: 'copy', action: 'copy' },
+    { label: 'paste', action: 'paste' },
     { label: 'keyboard', action: 'keyboard' },
     { label: 'A−', action: 'smaller' },
     { label: 'A+', action: 'bigger' },
@@ -234,6 +241,8 @@
       return renderKeys();
     }
     if (key.action === 'keyboard') return setKeyboard(!keyboardOn);
+    if (key.action === 'copy') return openSelect();
+    if (key.action === 'paste') return pasteClipboard();
     if (key.action === 'smaller' || key.action === 'bigger') {
       fontSize = clamp(fontSize + (key.action === 'bigger' ? 1 : -1), 8, 24);
       store.set('fontSize', String(fontSize));
@@ -283,6 +292,10 @@
   // wheel: turn a vertical drag into wheel events and let xterm.js encode them.
   (() => {
     const SLOP = 12;
+    const HOLD_MS = 600;
+    let holdTimer = 0;
+    let held = false;
+    let single = false;
     let startX = 0;
     let startY = 0;
     let lastY = null;
@@ -291,10 +304,20 @@
 
     termEl.addEventListener('touchstart', (ev) => {
       scrolling = false;
+      held = false;
       acc = 0;
-      if (ev.touches.length !== 1) return (lastY = null);
+      clearTimeout(holdTimer);
+      single = ev.touches.length === 1;
+      if (!single) return (lastY = null);
       startX = ev.touches[0].clientX;
       startY = lastY = ev.touches[0].clientY;
+      // Holding a finger still is how phones start a text selection.
+      if (!composing) {
+        holdTimer = setTimeout(() => {
+          held = true;
+          openSelect();
+        }, HOLD_MS);
+      }
     }, { passive: true });
 
     termEl.addEventListener('touchmove', (ev) => {
@@ -304,7 +327,8 @@
         // A sloppy tap or a sideways swipe is not a scroll.
         const dx = Math.abs(touch.clientX - startX);
         const dy = Math.abs(touch.clientY - startY);
-        if (dy < SLOP || dy < dx) return;
+        if (dx >= SLOP || dy >= SLOP) clearTimeout(holdTimer);
+        if (held || dy < SLOP || dy < dx) return;
         scrolling = true;
         lastY = touch.clientY;
         // Reading takes over from writing: put the keyboard away.
@@ -331,7 +355,13 @@
 
     termEl.addEventListener('touchend', (ev) => {
       lastY = null;
-      if (scrolling) {
+      clearTimeout(holdTimer);
+      if (held) {
+        // The hold froze the screen for selecting; it is not also a tap in
+        // herdr. Start the selection with the word that was under the finger.
+        ev.preventDefault();
+        setTimeout(() => selectWordAt(startX, startY), 0);
+      } else if (scrolling) {
         // A drag must not also count as a tap on whatever is under the finger.
         ev.preventDefault();
       } else if (composing) {
@@ -339,8 +369,30 @@
         // also click something in herdr that was half hidden a moment ago.
         ev.preventDefault();
         text.blur();
+      } else if (single) {
+        // A tap on a web address offers to open it instead of clicking herdr.
+        const url = linkAtPoint(startX, startY);
+        if (url) {
+          ev.preventDefault();
+          showLink(url, startY);
+        }
       }
     }, { passive: false });
+
+    // With a mouse, plain clicks belong to herdr; ctrl or cmd makes it a link click.
+    termEl.addEventListener('mousedown', (ev) => {
+      if (ev.button !== 0 || !(ev.metaKey || ev.ctrlKey)) return;
+      const url = linkAtPoint(ev.clientX, ev.clientY);
+      if (!url) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      showLink(url, ev.clientY);
+    }, true);
+
+    termEl.addEventListener('touchcancel', () => {
+      lastY = null;
+      clearTimeout(holdTimer);
+    });
   })();
 
   // ------------------------------------------------------------ layout
@@ -401,12 +453,27 @@
     else scheduleFit();
   }
 
+  const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  document.documentElement.classList.toggle('standalone', standalone);
+
   function layout() {
     const vv = window.visualViewport;
     const app = $('app');
+    const root = document.documentElement;
     const height = vv ? vv.height : window.innerHeight;
+    const top = vv ? vv.offsetTop : 0;
+    // Opened from the Home Screen, iOS shrinks innerHeight along with the
+    // visual viewport, so the height without a keyboard comes from the document.
+    const closed = Math.max(window.innerHeight, root.clientHeight);
+    root.classList.toggle('keyboard', !!vv && closed - vv.height > 100);
+    if (standalone) {
+      // See the notes on these classes in style.css.
+      const probe = $('lvh');
+      root.classList.toggle('short-view', probe.getBoundingClientRect().height - closed > 20);
+      root.classList.toggle('under-bar', parseFloat(getComputedStyle(probe).paddingTop) > 0);
+    }
     app.style.height = height + 'px';
-    app.style.top = (vv ? vv.offsetTop : 0) + 'px';
+    app.style.top = top + 'px';
     // About five lines, but never more than 40% of what the keyboard leaves.
     app.style.setProperty('--composer-max', Math.round(Math.min(130, height * 0.4)) + 'px');
     onSpaceChanged();
@@ -522,6 +589,472 @@
   setInterval(() => {
     if (!document.hidden) refreshState();
   }, 2500);
+
+  // ------------------------------------------------------------ copy and paste
+
+  // Same rule as the server applies to prompts: no control characters, so
+  // clipboard contents cannot carry escape sequences into a pane.
+  function plainText(s) {
+    return s.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+  }
+
+  async function toClipboard(s) {
+    try {
+      await navigator.clipboard.writeText(s);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // Line-drawing and block characters: herdr's borders, never part of a word.
+  const isWordChar = (ch) => ch.trim() !== '' && !/[\u2500-\u259f]/.test(ch);
+
+  // ---- selecting on the screen
+  //
+  // The live terminal cannot be selected: xterm.js redraws its rows many times
+  // a second, which would drop a selection, and herdr takes taps and drags as
+  // clicks and scrolling. So selecting works on a frozen copy of the rows laid
+  // over the terminal. The copy is ordinary page text, and the browser's own
+  // selection (handles, Copy bubble) works on it.
+
+  const snap = $('snap');
+  let selecting = false;
+  let lastSel = '';
+  let snapCols = 0;
+
+  // What a selection in the frozen copy should put on the clipboard: rows are
+  // padded with spaces to the full width, which nobody wants pasted.
+  function tidy(s) {
+    return s
+      .replace(/\u00a0/g, ' ')
+      .split('\n')
+      .map((line) => line.replace(/\s+$/, ''))
+      .join('\n')
+      .replace(/^\n+|\n+$/g, '');
+  }
+
+  // Whether the break between two screen rows is only there because the text
+  // ran out of room, and if so what to put in its place. The program in the
+  // pane wraps its own text, so this is worked out from the rows: a break is a
+  // wrap when the next row's first word would not have fitted on this one.
+  // Returns null for a real line break.
+  function wrapJoin(above, below, width) {
+    const a = above.replace(/\s+$/, '');
+    const b = below.replace(/\s+$/, '');
+    const hasText = (t) => /[^\s\u2500-\u259f]/.test(t);
+    if (!hasText(a) || !hasText(b)) return null;
+    const indent = b.length - b.trimStart().length;
+    const first = b.trimStart().split(/\s/)[0];
+    // A list or prompt marker starts something new however full the row above
+    // is. It has text after it; a lone "404." is the end of a sentence.
+    if (/^([-*+•●❯>$#]|\d{1,2}[.)])\s+\S/.test(b.trimStart())) return null;
+    if (a.length + 1 + first.length <= width - 1) return null;
+    // Cut in the middle of something: a word too long for any row (an
+    // address, a path), or a terminal wrapping a full row at the left edge.
+    const last = a.split(/\s/).pop();
+    const full = a.length >= width - 1;
+    if (full && (last.length + first.length > width - indent || (indent === 0 && a.length >= width))) return '';
+    return ' ';
+  }
+
+  // The selected text, with rows that were only wrapped put back together.
+  function unwrapSelection(range) {
+    const rowsEl = snap.querySelector('.xterm-rows');
+    if (!rowsEl) return null;
+    const rows = [...rowsEl.children];
+    const texts = rows.map((r) => r.textContent.replace(/\u00a0/g, ' '));
+    const locate = (node, offset) => {
+      if (node === rowsEl) return offset < rows.length ? { i: offset, at: 0 } : { i: rows.length - 1, at: texts[rows.length - 1].length };
+      let row = node;
+      while (row && row.parentNode !== rowsEl) row = row.parentNode;
+      if (!row) return null;
+      const r = document.createRange();
+      r.selectNodeContents(row);
+      r.setEnd(node, offset);
+      return { i: rows.indexOf(row), at: r.toString().length };
+    };
+    const from = locate(range.startContainer, range.startOffset);
+    const to = locate(range.endContainer, range.endOffset);
+    if (!from || !to || to.i < from.i) return null;
+    let out = '';
+    for (let i = from.i; i <= to.i; i++) {
+      const part = texts[i].slice(i === from.i ? from.at : 0, i === to.i ? to.at : undefined).replace(/\s+$/, '');
+      if (i === from.i) {
+        out = part;
+        continue;
+      }
+      const join = wrapJoin(texts[i - 1], texts[i], snapCols);
+      out += join === null ? '\n' + part : join + part.replace(/^\s+/, '');
+    }
+    return out.replace(/^\n+|\n+$/g, '');
+  }
+
+  function liveSelection() {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || sel.isCollapsed || !snap.contains(sel.anchorNode)) return '';
+    const joined = unwrapSelection(sel.getRangeAt(0));
+    return joined === null ? tidy(sel.toString()) : joined;
+  }
+
+  function renderSelection() {
+    // Tapping a button can clear the selection before the tap arrives, so the
+    // last one made stays on offer.
+    $('sel-copy').disabled = !lastSel;
+    $('sel-hint').textContent = lastSel ? lastSel.replace(/\s+/g, ' ') : 'Hold a word to select';
+  }
+
+  function openSelect() {
+    const screen = term.element.querySelector('.xterm-screen');
+    const rows = term.element.querySelector('.xterm-rows');
+    if (!screen || !rows) return openCopy();
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    setTray(false);
+    closeLink();
+    const outer = wrap.getBoundingClientRect();
+    const box = screen.getBoundingClientRect();
+    const holder = document.createElement('div');
+    // xterm.js scopes its font and colour rules to these classes.
+    holder.className = [...term.element.classList].filter((c) => c === 'xterm' || c.startsWith('xterm-dom-renderer-owner-')).join(' ');
+    holder.style.cssText = `position:absolute;left:${box.left - outer.left}px;top:${box.top - outer.top}px;width:${box.width}px;height:${box.height}px`;
+    holder.append(rows.cloneNode(true));
+    snap.textContent = '';
+    snap.append(holder);
+    snap.hidden = false;
+    $('selbar').hidden = false;
+    document.body.classList.add('selecting');
+    selecting = true;
+    snapCols = term.cols;
+    lastSel = '';
+    renderSelection();
+  }
+
+  function closeSelect() {
+    if (!selecting) return;
+    selecting = false;
+    snap.hidden = true;
+    snap.textContent = '';
+    $('selbar').hidden = true;
+    document.body.classList.remove('selecting');
+    lastSel = '';
+    const sel = window.getSelection();
+    if (sel) sel.removeAllRanges();
+  }
+
+  // Selects the run of non-space characters at a point of the frozen copy.
+  function selectWordAt(x, y) {
+    if (!selecting) return;
+    let node = null;
+    let offset = 0;
+    if (document.caretRangeFromPoint) {
+      const r = document.caretRangeFromPoint(x, y);
+      if (r) [node, offset] = [r.startContainer, r.startOffset];
+    } else if (document.caretPositionFromPoint) {
+      const p = document.caretPositionFromPoint(x, y);
+      if (p) [node, offset] = [p.offsetNode, p.offset];
+    }
+    if (!node || node.nodeType !== Node.TEXT_NODE || !snap.contains(node)) return;
+    const rows = snap.querySelector('.xterm-rows');
+    let row = node.parentNode;
+    while (row && row.parentNode !== rows) row = row.parentNode;
+    if (!row) return;
+
+    const nodes = [];
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    const line = nodes.map((n) => n.data).join('');
+    let at = offset;
+    for (const n of nodes) {
+      if (n === node) break;
+      at += n.data.length;
+    }
+    // The caret sits between two characters; either may be the one touched.
+    if (at >= line.length || !isWordChar(line[at])) at -= 1;
+    if (at < 0 || !isWordChar(line[at])) return;
+    let start = at;
+    let end = at + 1;
+    while (start > 0 && isWordChar(line[start - 1])) start--;
+    while (end < line.length && isWordChar(line[end])) end++;
+
+    const locate = (pos) => {
+      for (const n of nodes) {
+        if (pos <= n.data.length) return [n, pos];
+        pos -= n.data.length;
+      }
+      return [nodes[nodes.length - 1], nodes[nodes.length - 1].data.length];
+    };
+    const range = document.createRange();
+    range.setStart(...locate(start));
+    range.setEnd(...locate(end));
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  document.addEventListener('selectionchange', () => {
+    if (!selecting) return;
+    const now = liveSelection();
+    if (now) lastSel = now;
+    renderSelection();
+  });
+
+  // The phone's own Copy bubble: same tidying as the button.
+  snap.addEventListener('copy', (ev) => {
+    const s = liveSelection();
+    if (!s || !ev.clipboardData) return;
+    ev.clipboardData.setData('text/plain', s);
+    ev.preventDefault();
+    toast('Copied');
+    setTimeout(closeSelect, 0);
+  });
+
+  $('sel-copy').addEventListener('click', async () => {
+    const s = liveSelection() || lastSel;
+    if (!s) return;
+    if (!(await toClipboard(s))) return toast('Could not copy. Use the Copy bubble on the selection.', true);
+    closeSelect();
+    toast('Copied');
+  });
+  $('sel-all').addEventListener('click', () => {
+    closeSelect();
+    openCopy();
+  });
+  $('sel-done').addEventListener('click', closeSelect);
+  for (const id of ['sel-copy', 'sel-all', 'sel-done']) $(id).addEventListener('mousedown', (ev) => ev.preventDefault());
+
+  // ---- links
+  //
+  // herdr draws each pane itself, so a long address reaches this page already
+  // cut into screen rows, with nothing saying the rows belong together. A row
+  // that runs to the right edge is taken to continue on the next one.
+
+  const EDGE = 2;
+  const MAX_ROWS = 8;
+
+  // One string per column; '' is the second half of a wide character.
+  function rowCells(y) {
+    const buf = term.buffer.active;
+    const line = y >= 0 && y < term.rows ? buf.getLine(buf.viewportY + y) : null;
+    if (!line) return null;
+    const cells = [];
+    for (let x = 0; x < term.cols; x++) {
+      const cell = line.getCell(x);
+      cells.push(!cell ? ' ' : cell.getWidth() === 0 ? '' : cell.getChars() || ' ');
+    }
+    return cells;
+  }
+
+  const inWord = (cells, x) => cells[x] === '' || isWordChar(cells[x]);
+
+  function wordAround(cells, x) {
+    if (!inWord(cells, x)) return null;
+    let start = x;
+    let end = x;
+    while (start > 0 && inWord(cells, start - 1)) start--;
+    while (end < cells.length - 1 && inWord(cells, end + 1)) end++;
+    return [start, end];
+  }
+
+  function firstWord(cells) {
+    const x = cells.findIndex((_, i) => inWord(cells, i));
+    return x < 0 ? null : wordAround(cells, x);
+  }
+
+  function lastWord(cells) {
+    for (let x = cells.length - 1; x >= 0; x--) if (inWord(cells, x)) return wordAround(cells, x);
+    return null;
+  }
+
+  const reachesEdge = (word) => word[1] >= term.cols - 1 - EDGE;
+
+  function trimUrl(url) {
+    for (;;) {
+      const last = url[url.length - 1];
+      const count = (ch) => url.split(ch).length - 1;
+      if ('.,;:!?\'"*>'.includes(last)) url = url.slice(0, -1);
+      else if (last === ')' && count(')') > count('(')) url = url.slice(0, -1);
+      else if (last === ']' && count(']') > count('[')) url = url.slice(0, -1);
+      else if (last === '}' && count('}') > count('{')) url = url.slice(0, -1);
+      else return url;
+    }
+  }
+
+  // The web address at a cell of the screen, or null.
+  function linkAt(row, col) {
+    let cells = rowCells(row);
+    const word = cells && wordAround(cells, col);
+    if (!word) return null;
+    let joined = cells.slice(word[0], word[1] + 1).join('');
+    let at = cells.slice(word[0], col + 1).join('').length - 1;
+
+    // Rows above, when this word starts its row and the one before ran out of room.
+    let head = word;
+    let headCells = cells;
+    for (let y = row - 1; y > row - MAX_ROWS; y--) {
+      const first = firstWord(headCells);
+      const above = rowCells(y);
+      const prev = above && lastWord(above);
+      if (!prev || first[0] !== head[0] || !reachesEdge(prev)) break;
+      const part = above.slice(prev[0], prev[1] + 1).join('');
+      joined = part + joined;
+      at += part.length;
+      head = prev;
+      headCells = above;
+    }
+    // Rows below, while the word runs to the edge.
+    let tail = word;
+    let tailCells = cells;
+    for (let y = row + 1; y < row + MAX_ROWS; y++) {
+      const last = lastWord(tailCells);
+      const below = rowCells(y);
+      const next = below && firstWord(below);
+      if (!next || last[1] !== tail[1] || !reachesEdge(tail)) break;
+      joined += below.slice(next[0], next[1] + 1).join('');
+      tail = next;
+      tailCells = below;
+    }
+
+    for (const m of joined.matchAll(/https?:\/\/[^\s<>"'`]+/g)) {
+      const url = trimUrl(m[0]);
+      if (at < m.index || at >= m.index + url.length) continue;
+      try {
+        const parsed = new URL(url);
+        if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) return url;
+      } catch {}
+    }
+    return null;
+  }
+
+  function linkAtPoint(x, y) {
+    const screen = term.element.querySelector('.xterm-screen');
+    if (!screen) return null;
+    const box = screen.getBoundingClientRect();
+    if (x < box.left || x >= box.right || y < box.top || y >= box.bottom) return null;
+    const col = clamp(Math.floor((x - box.left) / (box.width / term.cols)), 0, term.cols - 1);
+    const row = clamp(Math.floor((y - box.top) / (box.height / term.rows)), 0, term.rows - 1);
+    // A finger is wider than a character: try the neighbours on the same row.
+    for (const c of [col, col - 1, col + 1]) {
+      const url = c >= 0 && c < term.cols ? linkAt(row, c) : null;
+      if (url) return url;
+    }
+    return null;
+  }
+
+  // Nothing opens on the first tap: the address is shown in full first, both
+  // because rows may have been joined wrongly and because it came from a
+  // program's output.
+  function showLink(url, y) {
+    setTray(false);
+    const box = wrap.getBoundingClientRect();
+    $('link-url').textContent = url;
+    $('link-open').href = url;
+    $('link').classList.toggle('top', y > box.top + box.height / 2);
+    $('link').hidden = false;
+  }
+
+  function closeLink() {
+    $('link').hidden = true;
+    $('link-open').removeAttribute('href');
+  }
+
+  $('link-open').addEventListener('click', () => setTimeout(closeLink, 0));
+  $('link-copy').addEventListener('click', async () => {
+    const ok = await toClipboard($('link-url').textContent);
+    closeLink();
+    toast(ok ? 'Link copied' : 'Could not copy the link', !ok);
+  });
+
+  // A touch anywhere else puts the link card and the frozen screen away.
+  document.addEventListener('pointerdown', (ev) => {
+    if (!$('link').hidden && !ev.target.closest('#link')) closeLink();
+    if (selecting && !ev.target.closest('#snap, #selbar')) closeSelect();
+  }, true);
+
+  // ---- all of a pane's text
+
+  let copyText = '';
+
+  function closeCopy() {
+    $('copy').hidden = true;
+    $('copy-text').textContent = '';
+    copyText = '';
+    const sel = window.getSelection();
+    if (sel) sel.removeAllRanges();
+  }
+
+  // Shows the focused pane's recent output as selectable text. Select part of
+  // it the way the phone normally does, or take all of it with one button.
+  async function openCopy() {
+    const target = currentTarget();
+    if (!target) return toast(stateError || 'No pane is focused', true);
+    const view = $('copy');
+    const body = $('copy-text');
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    setTray(false);
+    $('copy-title').textContent = paneName(target);
+    $('copy-all').disabled = true;
+    body.className = 'note';
+    body.textContent = 'Loading…';
+    copyText = '';
+    view.hidden = false;
+    try {
+      const res = await api('GET', 'api/read?pane_id=' + encodeURIComponent(target.pane_id));
+      if (view.hidden) return;
+      copyText = res.text;
+      body.className = copyText ? '' : 'note';
+      body.textContent = copyText || 'This pane has no text yet.';
+      $('copy-all').disabled = !copyText;
+      // Newest output is at the end, as in the terminal.
+      body.scrollTop = body.scrollHeight;
+    } catch (err) {
+      if (view.hidden) return;
+      body.className = 'note';
+      body.textContent = err.message;
+    }
+  }
+
+  async function copyAll() {
+    if (!copyText) return;
+    let ok = await toClipboard(copyText);
+    if (!ok) {
+      // Older browsers: select everything and use the legacy command.
+      try {
+        const range = document.createRange();
+        range.selectNodeContents($('copy-text'));
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        ok = document.execCommand('copy');
+      } catch {}
+    }
+    if (!ok) return toast('Could not copy. Select the text and copy it by hand.', true);
+    closeCopy();
+    toast('Copied');
+  }
+
+  // Types the clipboard into the terminal. xterm.js marks it as a paste when
+  // the program asked for that, so a shell does not run it line by line.
+  async function pasteClipboard() {
+    let data;
+    try {
+      data = await navigator.clipboard.readText();
+    } catch {
+      return toast('The browser did not allow reading the clipboard. Paste into the message box instead.', true);
+    }
+    data = plainText(data || '');
+    if (!data) return toast('Nothing to paste');
+    clearSticky();
+    term.paste(data);
+  }
+
+  $('copy-all').addEventListener('click', copyAll);
+  $('copy-done').addEventListener('click', closeCopy);
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape') return;
+    closeCopy();
+    closeSelect();
+    closeLink();
+  });
 
   // ------------------------------------------------------------ images
 
