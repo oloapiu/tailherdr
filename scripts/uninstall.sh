@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Takes tailherdr off the tailnet and removes the service. Settings in
-# ~/.config/tailherdr and uploaded images in ~/.cache/tailherdr are kept.
+# Takes tailherdr off the tailnet and removes the service, and the voice
+# service if it was installed. Settings in ~/.config/tailherdr and uploaded
+# images in ~/.cache/tailherdr are kept.
 set -euo pipefail
 
 ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/tailherdr/env"
@@ -14,6 +15,7 @@ fi
 
 tailscale serve --https="$serve_port" off || true
 systemctl --user disable --now tailherdr.service 2>/dev/null || true
-rm -f "$UNIT"
+systemctl --user disable --now tailherdr-voice.service 2>/dev/null || true
+rm -f "$UNIT" "${UNIT%/*}/tailherdr-voice.service"
 systemctl --user daemon-reload
 echo "tailherdr removed."

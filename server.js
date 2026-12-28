@@ -216,6 +216,23 @@ async function sendPrompt(body) {
   return { ok: true, pane_id: pane.pane_id, agent: pane.agent };
 }
 
+// Brings an agent's pane to the front, for everyone attached to the session:
+// herdr's focus is shared. Used during a voice call, so that the terminal
+// shows the agent the call is about.
+async function focusAgent(body) {
+  if (!body || typeof body.pane_id !== 'string') throw new HttpError(400, 'bad_request', 'pane_id is required');
+  // Checked against the live list, so the id is never read as an option.
+  const state = await getState({ fresh: true });
+  const pane = state.panes.find((p) => p.pane_id === body.pane_id);
+  if (!pane) throw new HttpError(404, 'pane_not_found', 'That pane no longer exists');
+  if (!pane.agent) throw new HttpError(409, 'not_an_agent', 'That pane has no agent');
+  if (state.focused_pane_id !== pane.pane_id) {
+    await herdr(['agent', 'focus', pane.pane_id]);
+    stateCache = null;
+  }
+  return { ok: true, pane_id: pane.pane_id };
+}
+
 // ---------------------------------------------------------------- copy
 
 // herdr keeps about this many lines per pane.
@@ -236,6 +253,87 @@ async function readPane(paneId) {
     .join('\n')
     .replace(/^\n+|\n+$/g, '');
   return { pane_id: paneId, text };
+}
+
+// ---------------------------------------------------------------- voice
+
+// Call setup for the optional voice service. The page asks here, behind the
+// same checks as everything else, and only these three requests are passed on:
+// start a session, offer a connection, add network candidates. The audio then
+// flows between the browser and the voice service as WebRTC, not through here.
+
+const VOICE_SESSION = /^[A-Za-z0-9-]{8,64}$/;
+const str = (v, max) => typeof v === 'string' && v.length <= max;
+
+async function voice(method, pathname, body) {
+  if (!cfg.voiceUrl) throw new HttpError(404, 'voice_off', 'Voice is not set up');
+  let res;
+  try {
+    res = await fetch(cfg.voiceUrl + pathname, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch {
+    throw new HttpError(502, 'voice_unreachable', 'The voice service is not answering');
+  }
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {}
+  if (!res.ok || !data || typeof data !== 'object') {
+    throw new HttpError(502, 'voice_failed', `The voice service refused the call (${res.status})`);
+  }
+  return data;
+}
+
+async function voiceStart() {
+  const data = await voice('POST', '/start', { transport: 'webrtc' });
+  if (!str(data.sessionId, 64) || !VOICE_SESSION.test(data.sessionId)) throw new HttpError(502, 'voice_failed', 'The voice service gave no session');
+  const servers = data.iceConfig && Array.isArray(data.iceConfig.iceServers) ? data.iceConfig.iceServers : [];
+  return { session: data.sessionId, ice_servers: servers };
+}
+
+function voiceSession(body) {
+  if (!body || !str(body.session, 64) || !VOICE_SESSION.test(body.session)) throw new HttpError(400, 'bad_request', 'session is required');
+  return `/sessions/${body.session}/api/offer`;
+}
+
+async function voiceOffer(body) {
+  const to = voiceSession(body);
+  if (!str(body.sdp, 100000) || body.type !== 'offer') throw new HttpError(400, 'bad_request', 'An offer is required');
+  const out = { sdp: body.sdp, type: body.type };
+  if (body.pc_id !== undefined) {
+    if (!str(body.pc_id, 100)) throw new HttpError(400, 'bad_request', 'Invalid pc_id');
+    out.pc_id = body.pc_id;
+  }
+  const data = await voice('POST', to, out);
+  if (!str(data.sdp, 100000) || !str(data.pc_id, 100)) throw new HttpError(502, 'voice_failed', 'The voice service gave no answer');
+  return { sdp: data.sdp, type: 'answer', pc_id: data.pc_id };
+}
+
+async function voiceCandidates(body) {
+  const to = voiceSession(body);
+  const list = body.candidates;
+  const valid = (c) => c && str(c.candidate, 2000) && str(c.sdp_mid, 100) && Number.isInteger(c.sdp_mline_index);
+  if (!str(body.pc_id, 100) || !Array.isArray(list) || list.length > 50 || !list.every(valid)) {
+    throw new HttpError(400, 'bad_request', 'Invalid candidates');
+  }
+  await voice('PATCH', to, {
+    pc_id: body.pc_id,
+    candidates: list.map((c) => ({ candidate: c.candidate, sdp_mid: c.sdp_mid, sdp_mline_index: c.sdp_mline_index })),
+  });
+  return { ok: true };
+}
+
+async function readJson(req, limit) {
+  const raw = await readBody(req, limit);
+  try {
+    return JSON.parse(raw.toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'bad_request', 'Body must be JSON');
+  }
 }
 
 // ---------------------------------------------------------------- http
@@ -270,6 +368,8 @@ const SECURITY_HEADERS = {
   'Referrer-Policy': 'no-referrer',
   'Cross-Origin-Resource-Policy': 'same-origin',
   'Cache-Control': 'no-store',
+  // The microphone is for voice calls; nothing else is ever asked for.
+  'Permissions-Policy': 'microphone=(self), camera=(), geolocation=()',
 };
 
 function sendJson(res, status, body) {
@@ -290,14 +390,22 @@ async function route(req, res, ctx) {
       return sendJson(res, 200, await readPane(ctx.query.get('pane_id')));
     }
     if (pathname === '/api/send' && req.method === 'POST') {
-      const raw = await readBody(req, 1024 * 1024);
-      let body;
-      try {
-        body = JSON.parse(raw.toString('utf8'));
-      } catch {
-        throw new HttpError(400, 'bad_request', 'Body must be JSON');
-      }
-      return sendJson(res, 200, await sendPrompt(body));
+      return sendJson(res, 200, await sendPrompt(await readJson(req, 1024 * 1024)));
+    }
+    if (pathname === '/api/focus' && req.method === 'POST') {
+      return sendJson(res, 200, await focusAgent(await readJson(req, 4096)));
+    }
+    if (pathname === '/api/voice' && req.method === 'GET') {
+      return sendJson(res, 200, { enabled: !!cfg.voiceUrl });
+    }
+    if (pathname === '/api/voice/start' && req.method === 'POST') {
+      return sendJson(res, 200, await voiceStart());
+    }
+    if (pathname === '/api/voice/offer' && req.method === 'POST') {
+      return sendJson(res, 200, await voiceOffer(await readJson(req, 256 * 1024)));
+    }
+    if (pathname === '/api/voice/offer' && req.method === 'PATCH') {
+      return sendJson(res, 200, await voiceCandidates(await readJson(req, 256 * 1024)));
     }
     if (pathname === '/api/upload' && req.method === 'POST') {
       return sendJson(res, 200, await saveUpload(req));

@@ -22,6 +22,11 @@ client, and adds four things a phone needs:
   <img src="docs/composer.png" width="300" alt="Writing a prompt with two pictures attached; the tray shows them above the composer">
 </p>
 
+There is also an optional [voice mode](#voice-optional): a call with a small
+voice service that tells you what your agents did, passes on what you dictate
+and speaks up when one of them finishes or needs you. It runs on models you
+host yourself.
+
 It is a personal tool, developed against iOS Safari and Chromium. Other browsers
 are untested.
 
@@ -33,7 +38,9 @@ phone browser ──HTTPS──> tailscale serve ──> 127.0.0.1:7433   server
                                               ├─ /pty         WebSocket <-> PTY running `herdr`
                                               ├─ /api/state   panes and agents, from `herdr api snapshot`
                                               ├─ /api/send    `herdr agent prompt` / `herdr pane send-text`
-                                              └─ /api/upload  saves an image, returns its path
+                                              ├─ /api/upload  saves an image, returns its path
+                                              ├─ /api/focus   `herdr agent focus`, used during a voice call
+                                              └─ /api/voice/  call setup, passed on to the voice service
 ```
 
 The service keeps no state. Each open page gets its own `herdr` client, which is
@@ -116,6 +123,111 @@ a full-screen app.
   empty. iOS gives installed web apps a view shorter than the screen (a WebKit
   bug) and the page cannot draw there. In Safari the page uses the full height.
 
+## Voice (optional)
+
+A microphone button next to Send starts a call. You talk, and a voice service
+running beside herdr listens, looks at your agents and answers aloud:
+
+- **"What did the notes agent do?"** It reads that agent's latest output and
+  tells you in a sentence or two.
+- **"Tell notes to add a test for that."** It drafts the message in your words,
+  reads it back, and sends it when you say yes.
+- **An agent asks you something.** You answer in your own words and it passes
+  the answer on. If the agent waits at an approval prompt, "yes" allows it,
+  "no" declines it, and "no, do this instead" declines it and sends the rest as
+  the next message.
+- **An agent finishes or needs you.** It says so without being asked.
+
+<p>
+  <img src="docs/call.png" width="300" alt="A voice call: the terminal shows the agent, and the call bar below it shows a dictated message with Drop and Send buttons">
+</p>
+
+During a call the composer makes room for a call bar. It shows whether the
+service is listening, thinking or speaking, what it last said, and the message
+or question that waits for your answer, with buttons that do the same as
+saying yes or no. The terminal switches to the agent the call is about. herdr
+has one focus for all its screens, so it switches on the computer too.
+
+### What it needs
+
+The speech and the thinking are done by models you run yourself, anywhere the
+computer with herdr can reach:
+
+| Part | Needs | Tried with |
+| --- | --- | --- |
+| Chat model | An OpenAI-compatible endpoint with tool calling | Muse Glimmer 1.5 30B on vLLM, with `reasoning_effort` set to `low` |
+| Speech recognition and synthesis | Servers that speak NVIDIA's Riva gRPC protocol | The NeMo speech container (`nvcr.io/nvidia/nemo-speech.cpp`) with the streaming English recognizer and Magpie TTS |
+| Voice service | [uv](https://docs.astral.sh/uv/) and Python 3.12 or 3.13, on the computer where herdr runs | |
+
+All of this was tried on one setup only: the models on an NVIDIA DGX Spark, a
+Linux computer and an iPhone. The two speech servers are the `nemo-speech-asr`
+and `nemo-speech-tts` services of NVIDIA's
+[nemotron-voice-agent](https://github.com/NVIDIA-AI-Blueprints/nemotron-voice-agent)
+blueprint; its `scripts/download-nemo-speech-models.sh` fetches their models.
+
+The chat model decides what you mean and which tool to use, so it has to be
+good at that. A fast model with reasoning switched off skipped lookups and once
+said it had sent a message when it had not. `voice/evals/tool_choice.py` asks a
+model 25 typical things and counts how often it picks the right tool; run it
+against a model before you rely on it.
+
+### Set it up
+
+With tailherdr itself already installed:
+
+```sh
+scripts/install-voice.sh
+```
+
+The first run writes `~/.config/tailherdr/voice.env` and stops. Fill in the
+chat model and the speech servers there and run it again. It then installs a
+second systemd user service, `tailherdr-voice`, adds `TAILHERDR_VOICE_URL` to
+tailherdr's own settings and restarts tailherdr. Reload the page and the
+microphone button is there.
+
+To turn voice off again, remove the `TAILHERDR_VOICE_URL` line from
+`~/.config/tailherdr/env`, re-run `scripts/install.sh`, and run
+`systemctl --user disable --now tailherdr-voice`.
+
+| Variable in `voice.env` | Meaning |
+| --- | --- |
+| `TAILHERDR_VOICE_LLM_BASE_URL` | The chat endpoint, ending in `/v1`. |
+| `TAILHERDR_VOICE_LLM_MODEL` | The model's name there. Required. |
+| `TAILHERDR_VOICE_LLM_API_KEY` | Its key, if it wants one. |
+| `TAILHERDR_VOICE_LLM_EXTRA` | Extra fields for every chat request, as JSON in single quotes, such as `'{"reasoning_effort":"low"}'`. |
+| `TAILHERDR_VOICE_ASR_SERVER`, `TAILHERDR_VOICE_TTS_SERVER` | The speech servers, as `host:port`. They are reached without encryption, so keep them on the same machine or the tailnet. |
+| `TAILHERDR_VOICE_ASR_MODEL`, `TAILHERDR_VOICE_TTS_MODEL` | Model names on those servers, if not the ones above. |
+| `TAILHERDR_VOICE_TTS_VOICE` | The voice. Magpie has Aria, Jason, John, Leo and Sofia. |
+| `TAILHERDR_VOICE_ANNOUNCE` | `0` stops it from speaking up when an agent finishes or needs you. |
+| `TAILHERDR_VOICE_AGENT_NOTE` | The note put in front of every message it sends (see below). Empty sends none. |
+| `TAILHERDR_VOICE_READ_LINES` | How many lines of an agent's output it reads (default 120). |
+| `TAILHERDR_VOICE_SESSION`, `TAILHERDR_VOICE_HERDR` | herdr session and program, if not the ones tailherdr uses. |
+
+### Good to know about calls
+
+- A coding agent cannot tell that you are listening instead of reading. Every
+  message sent by voice therefore starts with a short note: you are away from
+  the screen, end the reply with a line that starts with "Summary:", ask one
+  short question if you need something. Messages typed in the composer carry no
+  note. Agents that rarely stop at approval prompts (Claude Code's auto mode,
+  for example) suit a call best: their questions come as plain text, which you
+  just answer.
+- A new instruction is read back before it is sent. A reply to something an
+  agent just asked is sent at once.
+- The buttons on the call bar cover yes and no. For another option of a prompt,
+  such as "don't ask again", say "option two" or press it on the key strip.
+- The phone has to stay unlocked with the page in front. The page keeps the
+  screen on during a call; locking the phone or switching apps stops the
+  microphone.
+- Answers that need a look at an agent took 4 to 11 seconds on the setup above,
+  after a quick "let me check". The model's thinking is most of that.
+- The sound travels straight between the phone and the computer as WebRTC, over
+  the tailnet. Only the call setup goes through tailherdr. That worked without
+  a STUN or TURN server here; if a call connects but stays silent, the Pipecat
+  runner the service is built on takes them in `PIPECAT_ICE_SERVERS`.
+- Speech recognition mishears, names and short words most of all. The read-back
+  and the call bar are there so you can catch it.
+
 ## Settings
 
 `~/.config/tailherdr/env`, applied by re-running `scripts/install.sh`.
@@ -131,6 +243,7 @@ a full-screen app.
 | `TAILHERDR_UPLOAD_DIR` | Where images go (default `~/.cache/tailherdr/uploads`). |
 | `TAILHERDR_UPLOAD_TTL_DAYS` | Images older than this are deleted (default 7). |
 | `TAILHERDR_MAX_UPLOAD_MB` | Largest accepted image (default 25). |
+| `TAILHERDR_VOICE_URL` | Where the voice service listens, such as `http://127.0.0.1:7870`. Unset, there is no call button. `scripts/install-voice.sh` sets it. |
 
 ## Security
 
@@ -160,10 +273,32 @@ Limits worth knowing:
   argument, never through a shell. Pasted clipboard text is stripped the same
   way.
 
+With voice set up, a model can also act in your session, and what it acts on
+includes text it reads from agents' terminals, which may come from anywhere (a
+web page an agent fetched, a file in a repository). What stands between such
+text and your agents:
+
+- The model has five tools and no shell: list the agents, read one agent's
+  output, draft a message, send the draft, answer an agent.
+- Nothing is sent or answered in the same turn in which the model drafted the
+  message or read the agent. You have to speak, or press a button, in between.
+- A draft is read back by the service word for word, and exactly that text is
+  sent. An approval prompt is only answered if it is still the one that was
+  read, and "yes" only ever picks an option that is a plain yes.
+- What your reply means is the model's judgement. It can get that wrong, and so
+  can the speech recognizer before it.
+- The voice service listens on loopback and has no access checks of its own;
+  tailherdr's checks are in front of it. A process running as you on the
+  computer can reach it directly, as it can reach herdr.
+- Your speech, and what the model reads from your agents, go to the speech and
+  chat servers you configured, and nowhere else.
+
 ## Development
 
 ```sh
-npm test    # request checks and config validation
+npm test                           # request checks and config validation
+cd voice && uv run pytest          # the voice service
+uv run python evals/tool_choice.py # a chat model's choice of tools (needs the voice settings in the environment)
 ```
 
 ## License

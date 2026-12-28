@@ -393,6 +393,102 @@ body:not(.composing) #text {
 .icon.primary { background: var(--accent); color: var(--accent-text); }
 .icon.primary:disabled { background: var(--raised); color: var(--muted); cursor: default; }
 
+#call[hidden] { display: none; }
+
+/* ---- call bar */
+
+/* Takes the composer's place during a voice call. Its height never changes,
+   so the terminal is resized once when a call starts and once when it ends. */
+body.calling #composer { display: none; }
+#callbar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px calc(8px + var(--safe-bottom));
+  background: var(--panel);
+}
+#callbar[hidden] { display: none; }
+
+#call-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 20px;
+  font-size: 13px;
+  color: var(--muted);
+}
+#call-dot {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+#callbar[data-state="listening"] #call-dot { background: var(--ok); }
+#callbar[data-state="hearing"] #call-dot { background: var(--ok); box-shadow: 0 0 0 4px rgba(76, 195, 138, 0.25); }
+#callbar[data-state="thinking"] #call-dot { background: var(--busy); animation: call-pulse 1s ease-in-out infinite; }
+#callbar[data-state="speaking"] #call-dot { background: var(--accent); }
+#callbar[data-state="muted"] #call-dot { background: var(--alert); }
+@keyframes call-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) {
+  #callbar[data-state="thinking"] #call-dot { animation: none; }
+}
+#call-state { color: var(--text); font-weight: 600; }
+#call-agent {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Three lines. Speech shows its newest lines; a message that waits for an
+   answer shows from its start. */
+#call-text {
+  height: 61px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  font-size: 15px;
+  line-height: 20px;
+  color: var(--muted);
+}
+#call-text.waiting { justify-content: flex-start; color: var(--text); }
+#call-text.waiting #call-line {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+#call-line { margin: 0; overflow-wrap: anywhere; }
+#call-line b { font-weight: 600; color: var(--muted); }
+
+#call-row { display: flex; align-items: center; gap: 8px; }
+#call-actions { flex: 1 1 auto; min-width: 0; display: flex; gap: 8px; }
+#call-actions button {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#call-actions button:active { background: var(--line); }
+#call-actions button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+#call-actions button:disabled { opacity: 0.5; cursor: default; }
+#call-mute { background: var(--raised); color: var(--text); }
+#call-mute .slash { display: none; }
+#call-mute[aria-pressed="true"] { background: var(--alert); color: #fff; }
+#call-mute[aria-pressed="true"] .slash { display: inline; }
+#call-end { background: var(--alert); color: #fff; }
+
 /* ---- copy view */
 
 /* The terminal is drawn by xterm.js and herdr owns the mouse, so nothing in

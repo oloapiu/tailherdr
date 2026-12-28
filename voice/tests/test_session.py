@@ -1,0 +1,288 @@
+import asyncio
+
+import pytest
+
+from tailherdr_voice import herdr, session
+from tailherdr_voice.config import Config
+from tailherdr_voice.herdr import Agent
+from tailherdr_voice.session import (
+    Dialog,
+    Draft,
+    Refused,
+    Session,
+    clean_prompt,
+    dialog_text,
+    parse_dialog,
+    plain_yes,
+    with_note,
+    without_note,
+)
+
+CLAUDE_DIALOG = """\
+● I need to run the database migration.
+
+  Bash command
+    npm run migrate -- --env staging
+  Do you want to proceed?
+  ❯ 1. Yes
+    2. Yes, and don't ask again for npm run commands
+    3. No, and tell Claude what to do differently
+"""
+NOTE = "Voice message: I am away. End with a summary."
+
+
+def test_parse_dialog():
+    assert parse_dialog(CLAUDE_DIALOG) == (
+        (1, "Yes"),
+        (2, "Yes, and don't ask again for npm run commands"),
+        (3, "No, and tell Claude what to do differently"),
+    )
+
+
+def test_parse_dialog_ignores_other_numbered_text():
+    assert parse_dialog("Steps taken:\n 2. ran tests\n 3. fixed lint\n") == ()
+    assert parse_dialog("1. only one option\n") == ()
+    assert parse_dialog("all done, nothing to ask\n") == ()
+    # An earlier list does not join the dialog that follows it.
+    assert parse_dialog("1. first\n2. second\n3. third\nDo it?\n 1. Yes\n 2. No\n") == ((1, "Yes"), (2, "No"))
+
+
+def test_yes_is_the_narrowest_yes():
+    assert plain_yes(parse_dialog(CLAUDE_DIALOG)) == (1, "Yes")
+    assert plain_yes(((1, "Yes, allow all edits during this session"), (2, "No"))) is None
+
+
+def test_clean_prompt():
+    assert clean_prompt("  add a\tfield\nto the   cart \x07 page ") == "add a field to the cart page"
+
+
+def test_the_note_is_taken_out_of_what_is_read():
+    shown = "> [Voice message: I am away. End\n  with a summary.] Add a coupon field\n\n● Done.\n  Summary: added."
+    assert without_note(NOTE, shown) == "> Add a coupon field\n\n● Done.\n  Summary: added."
+    assert without_note(NOTE, with_note(NOTE, "Run the tests")) == "Run the tests"
+    assert without_note("", shown) == shown
+    assert with_note("", "Run the tests") == "Run the tests"
+
+
+@pytest.fixture
+def world(monkeypatch):
+    """A herdr with two agents that records what is sent to it."""
+    state = {
+        "agents": [
+            Agent("webshop", "w1:p1", "claude", "idle", "webshop", ""),
+            Agent("billing-api", "w2:p1", "claude", "blocked", "billing-api", ""),
+        ],
+        "output": CLAUDE_DIALOG,
+        "sent": [],
+    }
+
+    async def list_agents(_cfg):
+        return state["agents"]
+
+    async def read_agent(_cfg, _agent, _lines):
+        return state["output"]
+
+    async def send_prompt(_cfg, agent, text):
+        state["sent"].append(("prompt", agent.pane_id, text))
+
+    async def send_key(_cfg, agent, key):
+        state["sent"].append(("key", agent.pane_id, key))
+        if key == "esc":  # declining frees the agent
+            state["agents"] = [Agent(a.name, a.pane_id, a.kind, "idle", a.workspace, a.cwd) if a.pane_id == agent.pane_id else a for a in state["agents"]]
+
+    async def no_sleep(_secs):
+        return None
+
+    for name, fn in [("list_agents", list_agents), ("read_agent", read_agent), ("send_prompt", send_prompt), ("send_key", send_key)]:
+        monkeypatch.setattr(herdr, name, fn)
+    monkeypatch.setattr(session.asyncio, "sleep", no_sleep)
+    return state
+
+
+WEBSHOP = Agent("webshop", "w1:p1", "claude", "idle", "webshop", "")
+BILLING = Agent("billing-api", "w2:p1", "claude", "blocked", "billing-api", "")
+DRAFT = Draft("webshop", "w1:p1", "Add a coupon field")
+DIALOG = Dialog("billing-api", "w2:p1", parse_dialog(CLAUDE_DIALOG), dialog_text(CLAUDE_DIALOG))
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def refused(coro) -> str:
+    with pytest.raises(Refused) as why:
+        asyncio.run(coro)
+    return str(why.value)
+
+
+def new(note: str = "") -> Session:
+    s = Session(Config(agent_note=note))
+    s.user_spoke()
+    return s
+
+
+# --- a new instruction: draft, read-back, send
+
+
+def test_read_back_is_the_draft_word_for_word(world):
+    assert new().hold_draft(DRAFT) == "Message for webshop: Add a coupon field. Send it?"
+
+
+def test_a_draft_is_sent_only_after_the_user_has_spoken(world):
+    s = new()
+    assert "No message is waiting" in refused(s.send())
+    s.hold_draft(DRAFT)
+    assert "has not answered" in refused(s.send())  # same model run as the draft
+    assert world["sent"] == []
+    s.user_spoke()
+    assert run(s.send()) == "Sent to webshop."
+    assert world["sent"] == [("prompt", "w1:p1", "Add a coupon field")]
+    assert "No message is waiting" in refused(s.send())  # sent once
+
+
+def test_the_note_goes_in_front_of_what_is_sent(world):
+    s = new(NOTE)
+    s.hold_draft(DRAFT)
+    s.user_spoke()
+    run(s.send())
+    assert world["sent"] == [("prompt", "w1:p1", f"[{NOTE}] Add a coupon field")]
+
+
+def test_a_draft_is_not_sent_to_an_agent_that_became_blocked_or_left(world):
+    s = new()
+    s.hold_draft(Draft("billing-api", "w2:p1", "Run it"))
+    s.user_spoke()
+    assert "waiting for a decision" in refused(s.send())
+    s.hold_draft(Draft("gone", "w9:p1", "Run it"))
+    s.user_spoke()
+    assert "is gone" in refused(s.send())
+    assert world["sent"] == []
+
+
+def test_news_from_the_service_drops_what_was_waiting(world):
+    s = new()
+    s.hold_draft(DRAFT)
+    assert s.waiting(session.time.monotonic())
+    s.drop()
+    s.user_spoke()
+    assert "No message is waiting" in refused(s.send())
+
+
+# --- answering a blocked agent
+
+
+def read_blocked(s: Session) -> None:
+    s.was_read(BILLING, DIALOG)
+
+
+def test_a_question_is_answered_only_after_the_user_has_spoken(world):
+    s = new()
+    assert "Read billing-api first" in refused(s.answer("billing-api", "yes", ""))
+    read_blocked(s)
+    assert "has not answered" in refused(s.answer("billing-api", "yes", ""))  # same run as the read
+    assert world["sent"] == []
+    s.user_spoke()
+    assert run(s.answer("billing api", "yes", "")) == "Allowed."
+    assert world["sent"] == [("key", "w2:p1", "1")]
+
+
+def test_no_declines(world):
+    s = new()
+    read_blocked(s)
+    s.user_spoke()
+    assert run(s.answer("billing-api", "no", "")) == "Declined."
+    assert world["sent"] == [("key", "w2:p1", "esc")]
+
+
+def test_no_with_a_message_declines_and_passes_it_on(world):
+    s = new(NOTE)
+    read_blocked(s)
+    s.user_spoke()
+    said = run(s.answer("billing-api", "no", "Give me a way to test it as a user would"))
+    assert said == "Declined, and told billing-api: Give me a way to test it as a user would"
+    assert world["sent"] == [("key", "w2:p1", "esc"), ("prompt", "w2:p1", f"[{NOTE}] Give me a way to test it as a user would")]
+
+
+def test_an_option_can_be_chosen_by_number(world):
+    s = new()
+    read_blocked(s)
+    s.user_spoke()
+    assert run(s.answer("billing-api", "2", "")) == "Chose option 2, Yes, and don't ask again for npm run commands."
+    assert world["sent"] == [("key", "w2:p1", "2")]
+
+
+def test_bad_choices_are_refused_without_pressing_anything(world):
+    s = new()
+    read_blocked(s)
+    s.user_spoke()
+    assert "The options are" in refused(s.answer("billing-api", "7", ""))
+    read_blocked(s)
+    s.user_spoke()
+    assert "only go with choice no" in refused(s.answer("billing-api", "yes", "and also deploy"))
+    assert "No single agent" in refused(s.answer("frontend", "yes", ""))
+    assert world["sent"] == []
+
+
+def test_nothing_is_answered_when_the_question_changed_or_ended(world):
+    s = new()
+    read_blocked(s)
+    s.user_spoke()
+    # Same options, another command: not the question the user heard.
+    world["output"] = CLAUDE_DIALOG.replace("npm run migrate -- --env staging", "rm -rf build")
+    assert "has changed" in refused(s.answer("billing-api", "yes", ""))
+    # A question is good for one answer.
+    world["output"] = CLAUDE_DIALOG
+    assert "something new" in refused(s.answer("billing-api", "yes", ""))
+    assert world["sent"] == []
+
+
+# --- replying to a question an agent asked in its message
+
+
+def test_a_reply_to_a_plain_question_is_sent_at_once(world):
+    s = new(NOTE)
+    assert "Read webshop first" in refused(s.answer("webshop", "", "Use the blue one"))
+    s.was_read(WEBSHOP, None)
+    assert "has not answered" in refused(s.answer("webshop", "", "Use the blue one"))
+    s.user_spoke()
+    assert run(s.answer("web shop", "", "Use the blue one")) == "Told webshop: Use the blue one"
+    assert world["sent"] == [("prompt", "w1:p1", f"[{NOTE}] Use the blue one")]
+    assert "Give the user's reply as the message" in refused(s.answer("webshop", "yes", ""))
+
+
+# --- the page's call bar
+
+
+def test_the_screen_shows_what_is_waiting_and_buttons_need_no_later_turn(world):
+    s = new()
+    seen = []
+    s.on_change = lambda: seen.append(s.screen())
+    s.hold_draft(DRAFT)
+    assert seen[-1]["draft"] == {"agent": "webshop", "pane_id": "w1:p1", "text": "Add a coupon field"}
+    assert seen[-1]["focus"] == {"agent": "webshop", "pane_id": "w1:p1"}
+    assert run(s.send(by_user=True)) == "Sent to webshop."  # same turn: the user pressed Send
+    assert seen[-1]["draft"] is None
+
+    s.was_read(BILLING, DIALOG)
+    assert seen[-1]["question"]["plain_yes"] == 1 and len(seen[-1]["question"]["options"]) == 3
+    assert run(s.answer("billing-api", "yes", "", by_user=True)) == "Allowed."
+    assert seen[-1]["question"] is None and seen[-1]["focus"]["agent"] == "billing-api"
+    assert world["sent"] == [("prompt", "w1:p1", "Add a coupon field"), ("key", "w2:p1", "1")]
+
+
+def test_drop_and_a_question_answered_elsewhere(world):
+    s = new()
+    assert "No message is waiting" in refused_now(s.drop_draft)
+    s.hold_draft(DRAFT)
+    assert s.drop_draft() == "Dropped." and s.screen()["draft"] is None
+    s.was_read(BILLING, DIALOG)
+    s.agents_now([WEBSHOP, BILLING])
+    assert s.screen()["question"] is not None
+    s.agents_now([WEBSHOP, Agent("billing-api", "w2:p1", "claude", "working", "billing-api", "")])
+    assert s.screen()["question"] is None
+
+
+def refused_now(fn) -> str:
+    with pytest.raises(Refused) as why:
+        fn()
+    return str(why.value)

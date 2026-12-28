@@ -1,0 +1,304 @@
+"""What one call is waiting on, and the only code that sends anything to an agent.
+
+The model decides what the user means. Three ways lead to an agent:
+
+- A new instruction: `draft_prompt` stores a draft, which this code reads back
+  word for word ("Message for notes: ... Send it?"); `send_message` then sends
+  exactly that draft.
+- A reply to something the agent asked in its last message: `answer_agent`
+  with a message sends it at once. It is an answer to a question the user has
+  just heard, so there is no read-back.
+- An answer to a question the agent is blocked on, with fixed options:
+  `answer_agent` chooses an option, or declines and, if the user said what
+  they want instead, passes that on as the next message.
+
+Nothing is sent or answered in the model run that made the draft or read the
+agent. The user has to speak in between, so text on an agent's terminal cannot
+talk the model into sending or approving something in one go. A blocking
+question is also not answered when it is no longer the one that was read.
+Every message goes out with the settings' note in front.
+
+The page's call bar shows what is waiting (see `screen`) and has buttons for
+it. A press is the user's own act, so it needs no later turn: `by_user`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from dataclasses import dataclass
+
+from loguru import logger
+
+from . import herdr
+from .config import Config
+
+MAX_PROMPT_CHARS = 2000
+
+# While a "Send it?" is this fresh, the service does not speak up about other
+# agents: the user's answer should stay about the message.
+HOLD_QUIET_SECS = 30.0
+
+# After declining a question, how long to wait for the agent to take a message.
+DECLINE_WAIT_SECS = 4.0
+
+_OPTION_LINE = re.compile(r"^\s*(?:[❯>›▶→*]\s*)?(\d)[.)]\s+(\S.*?)\s*$")
+
+
+@dataclass(frozen=True)
+class Draft:
+    agent: str
+    pane_id: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Dialog:
+    agent: str
+    pane_id: str
+    options: tuple[tuple[int, str], ...]
+    # The question as it stood on screen when it was read: see `dialog_text`.
+    shown: str
+
+
+class Refused(Exception):
+    """Why something was not done, in words for the model."""
+
+
+def clean_prompt(text: str) -> str:
+    """A prompt as one line of plain text."""
+    text = re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", text)
+    return re.sub(r" {2,}", " ", text).strip()[:MAX_PROMPT_CHARS]
+
+
+def with_note(note: str, text: str) -> str:
+    """The message as the agent gets it: the settings' note, then the user's words."""
+    return f"[{note}] {text}" if note else text
+
+
+def without_note(note: str, output: str) -> str:
+    """Pane output without the note, however the terminal wrapped it. An agent
+    shows the message it received, and the note is written as an instruction:
+    the voice model should not meet it in what it reads."""
+    if not note:
+        return output
+    words = r"\s+".join(re.escape(word) for word in note.split())
+    return re.sub(r"(?:\[\s*)?" + words + r"(?:\s*\])?[ \t]*", "", output)
+
+
+def parse_dialog(output: str) -> tuple[tuple[int, str], ...]:
+    """The numbered options at the end of a pane's output: "1. Yes", "2. No, ...".
+
+    Only a run that starts at 1, counts up and has at least two entries is a
+    dialog; anything else gives nothing.
+    """
+    options: list[tuple[int, str]] = []
+    for line in output.splitlines()[-20:]:
+        match = _OPTION_LINE.match(line)
+        if not match:
+            continue
+        number, label = int(match.group(1)), match.group(2)
+        if number == 1:
+            options = [(1, label)]
+        elif options and number == options[-1][0] + 1:
+            options.append((number, label))
+    return tuple(options) if len(options) >= 2 else ()
+
+
+# How much of the screen above the options belongs to the question.
+DIALOG_LINES = 15
+
+
+def dialog_text(output: str) -> str:
+    """The question on screen: the options and the lines above them, which say
+    what is being asked. Two reads show the same dialog only if this is equal,
+    so the same Yes and No under another command is another dialog."""
+    lines = [line.strip() for line in output.splitlines()]
+    last = max((i for i, line in enumerate(lines) if _OPTION_LINE.match(line)), default=None)
+    if last is None:
+        return ""
+    return "\n".join(line for line in lines[max(0, last - DIALOG_LINES) : last + 1] if line)
+
+
+def plain_yes(options: tuple[tuple[int, str], ...]) -> tuple[int, str] | None:
+    """The option that is a yes and nothing more: never a broader one such as
+    "Yes, and don't ask again"."""
+    for number, label in options:
+        if re.fullmatch(r"(yes|allow|approve|proceed|continue|accept)\W*", label, re.IGNORECASE):
+            return number, label
+    return None
+
+
+class Session:
+    def __init__(self, cfg: Config):
+        self._cfg = cfg
+        self._draft: Draft | None = None
+        self._dialog: Dialog | None = None
+        # Counts the user's turns. A draft or a question remembers the turn it
+        # came from and can only be acted on in a later one.
+        self._turn = 0
+        self._draft_turn = 0
+        # The turn in which each agent was last read, by pane.
+        self._read: dict[str, int] = {}
+        self._held_at = 0.0
+        # The agent the call is about, for the page to show.
+        self._focus: tuple[str, str] | None = None
+        # Called whenever `screen` would give something else.
+        self.on_change = lambda: None
+
+    def screen(self) -> dict:
+        """What the page's call bar shows: the agent in focus and what is waiting on the user."""
+        draft, dialog = self._draft, self._dialog
+        return {
+            "focus": {"agent": self._focus[0], "pane_id": self._focus[1]} if self._focus else None,
+            "draft": {"agent": draft.agent, "pane_id": draft.pane_id, "text": draft.text} if draft else None,
+            "question": {
+                "agent": dialog.agent,
+                "pane_id": dialog.pane_id,
+                "options": [{"number": n, "label": label} for n, label in dialog.options],
+                "plain_yes": (plain_yes(dialog.options) or (None,))[0],
+            }
+            if dialog
+            else None,
+        }
+
+    def _set(self, *, draft=..., dialog=..., focus=...) -> None:
+        before = self.screen()
+        if draft is not ...:
+            self._draft = draft
+        if dialog is not ...:
+            self._dialog = dialog
+        if focus is not ...:
+            self._focus = focus
+        if self.screen() != before:
+            self.on_change()
+
+    def agents_now(self, agents: list[herdr.Agent]) -> None:
+        """Forget a question that its agent no longer waits on, for example
+        because it was answered at the terminal."""
+        dialog = self._dialog
+        if dialog is None:
+            return
+        agent = herdr.by_pane(agents, dialog.pane_id)
+        if agent is None or agent.status != "blocked":
+            self._set(dialog=None)
+
+    def user_spoke(self) -> None:
+        self._turn += 1
+
+    def waiting(self, now: float) -> bool:
+        """True while a read-back is fresh and unanswered."""
+        return self._draft is not None and now - self._held_at < HOLD_QUIET_SECS
+
+    def drop(self) -> None:
+        """Forget what was waiting. Called before the service speaks up by
+        itself, so that a yes after its news cannot reach an older question."""
+        self._set(draft=None, dialog=None)
+
+    def drop_draft(self) -> str:
+        """The user pressed Drop. Returns what to tell them."""
+        if self._draft is None:
+            raise Refused("No message is waiting.")
+        self._set(draft=None)
+        return "Dropped."
+
+    def hold_draft(self, draft: Draft) -> str:
+        """Keep a draft until the user has answered. Returns what to read out."""
+        self._draft_turn, self._held_at = self._turn, time.monotonic()
+        self._set(draft=draft, focus=(draft.agent, draft.pane_id))
+        text = draft.text if draft.text[-1] in ".!?" else draft.text + "."
+        return f"Message for {draft.agent}: {text} Send it?"
+
+    def was_read(self, agent: herdr.Agent, dialog: Dialog | None) -> None:
+        """The model has read this agent, and its blocking question if it has one."""
+        self._read[agent.pane_id] = self._turn
+        focus = (agent.name, agent.pane_id)
+        if dialog is not None:
+            self._set(dialog=dialog, focus=focus)
+        elif self._dialog is not None and self._dialog.pane_id == agent.pane_id:
+            self._set(dialog=None, focus=focus)
+        else:
+            self._set(focus=focus)
+
+    async def send(self, by_user: bool = False) -> str:
+        """Send the draft that was read back. Returns what to tell the user."""
+        draft = self._draft
+        if draft is None:
+            raise Refused("No message is waiting to be sent. Use draft_prompt first; it is read back to the user.")
+        if self._draft_turn == self._turn and not by_user:
+            raise Refused("The user has not answered the read-back yet. Say nothing more and wait for their answer.")
+        self._set(draft=None)
+        agent = herdr.by_pane(await herdr.list_agents(self._cfg), draft.pane_id)
+        if agent is None:
+            raise Refused(f"Not sent: {draft.agent} is gone.")
+        if agent.status == "blocked":
+            raise Refused(f"Not sent: {agent.name} is now waiting for a decision. Read it to see what it asks.")
+        await herdr.send_prompt(self._cfg, agent, with_note(self._cfg.agent_note, draft.text))
+        logger.info(f"Prompt sent to {agent.name} ({len(draft.text)} chars)")
+        return f"Sent to {agent.name}."
+
+    async def answer(self, said: str, choice: str, message: str, by_user: bool = False) -> str:
+        """Answer what an agent asked. Returns what to tell the user."""
+        agents = await herdr.list_agents(self._cfg)
+        agent = herdr.find_agent(agents, said)
+        if agent is None:
+            raise Refused(f"No single agent matches {said!r}. The agents are: {', '.join(a.name for a in agents)}.")
+        read_turn = self._read.get(agent.pane_id)
+        if read_turn is None:
+            raise Refused(f"Read {agent.name} first and tell the user what it asks.")
+        if read_turn == self._turn and not by_user:
+            raise Refused("The user has not answered yet. Tell them what the agent asks and wait for their answer.")
+        choice = choice.strip().lower()
+
+        if agent.status != "blocked":
+            # The agent asked in its message and is not waiting on a choice: the reply is a message.
+            if not message:
+                raise Refused(f"{agent.name} is not waiting on a choice. Give the user's reply as the message.")
+            await herdr.send_prompt(self._cfg, agent, with_note(self._cfg.agent_note, message))
+            logger.info(f"Reply sent to {agent.name} ({len(message)} chars)")
+            return f"Told {agent.name}: {message}"
+
+        dialog = self._dialog if self._dialog and self._dialog.pane_id == agent.pane_id else None
+        self._set(dialog=None)
+        if dialog is None:
+            raise Refused(f"{agent.name} is waiting on something new. Read it again and tell the user what it asks.")
+        output = await herdr.read_agent(self._cfg, agent, self._cfg.read_lines)
+        if parse_dialog(output) != dialog.options or dialog_text(output) != dialog.shown:
+            raise Refused(f"What {agent.name} asks has changed. Read it again and tell the user.")
+        labels = "; ".join(f"{n}: {label}" for n, label in dialog.options)
+        if choice == "no" or (message and not choice):
+            # Esc declines every kind of question and leaves the agent ready for a message.
+            await herdr.send_key(self._cfg, agent, "esc")
+            logger.info(f"Question of {agent.name} declined")
+            if not message:
+                return "Declined."
+            await self._send_after_decline(agent, message)
+            return f"Declined, and told {agent.name}: {message}"
+        if message:
+            raise Refused("A message can only go with choice no: the agent takes it after the question is declined.")
+        if choice == "yes":
+            option = plain_yes(dialog.options)
+            if option is None:
+                raise Refused(f"No option is a plain yes. Ask the user which option they want: {labels}")
+        else:
+            option = next(((n, label) for n, label in dialog.options if str(n) == choice), None)
+            if option is None:
+                raise Refused(f"choice must be yes, no or an option number. The options are: {labels}")
+        await herdr.send_key(self._cfg, agent, str(option[0]))
+        logger.info(f"Question of {agent.name} answered with option {option[0]}")
+        return "Allowed." if choice == "yes" else f"Chose option {option[0]}, {option[1]}."
+
+    async def _send_after_decline(self, agent: herdr.Agent, message: str) -> None:
+        deadline = time.monotonic() + DECLINE_WAIT_SECS
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.4)
+            now = herdr.by_pane(await herdr.list_agents(self._cfg), agent.pane_id)
+            if now is None:
+                raise Refused(f"Declined, but {agent.name} is gone, so the message was not sent.")
+            if now.status != "blocked":
+                break
+        else:
+            raise Refused(f"Declined, but {agent.name} did not take a message afterwards. The message was not sent.")
+        await herdr.send_prompt(self._cfg, agent, with_note(self._cfg.agent_note, message))
+        logger.info(f"Prompt sent to {agent.name} after declining ({len(message)} chars)")

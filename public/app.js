@@ -1250,6 +1250,351 @@
   $('send').addEventListener('mousedown', (ev) => ev.preventDefault());
   $('send').addEventListener('click', send);
 
+  // ------------------------------------------------------------ voice call
+
+  // Optional. When the server has a voice service set up (voice/ in the repo),
+  // a microphone button starts a call with it: the page offers a WebRTC
+  // connection through the server, and the audio then flows directly between
+  // this device and the voice service. During a call the composer makes room
+  // for a call bar that shows what the service is doing and what it waits for.
+
+  const callbar = $('callbar');
+  const callAudio = $('call-audio');
+  let call = null;
+
+  const CALL_STATES = {
+    connecting: 'Connecting…',
+    listening: 'Listening',
+    hearing: 'Listening',
+    thinking: 'Thinking…',
+    speaking: 'Speaking',
+    muted: 'Muted',
+  };
+
+  function callState(c) {
+    if (!c.ready) return 'connecting';
+    if (c.botSpeaking) return 'speaking';
+    if (c.muted) return 'muted';
+    if (c.userSpeaking) return 'hearing';
+    return c.thinking ? 'thinking' : 'listening';
+  }
+
+  function actionButton(label, primary, onPress) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = label;
+    if (primary) btn.className = 'primary';
+    btn.addEventListener('click', onPress);
+    return btn;
+  }
+
+  function renderCall() {
+    const c = call;
+    if (!c) return;
+    const now = callState(c);
+    callbar.dataset.state = now;
+    $('call-state').textContent = CALL_STATES[now];
+    const screen = c.screen || {};
+    const waiting = screen.draft || screen.question;
+    const about = waiting || screen.focus;
+    $('call-agent').textContent = about ? about.agent : '';
+
+    const line = $('call-line');
+    line.textContent = '';
+    $('call-text').classList.toggle('waiting', !!screen.draft);
+    if (screen.draft) {
+      const b = document.createElement('b');
+      b.textContent = `Message for ${screen.draft.agent}: `;
+      line.append(b, screen.draft.text);
+    } else if (c.said) {
+      line.textContent = c.said;
+    } else if (c.heard) {
+      const b = document.createElement('b');
+      b.textContent = 'You: ';
+      line.append(b, c.heard);
+    }
+
+    // Rebuilt only when what is waiting changes, so a button is never swapped
+    // out from under a finger by a new line of speech.
+    const actions = $('call-actions');
+    const key = JSON.stringify([screen.draft || null, screen.question || null]);
+    if (key !== c.actionsKey) {
+      c.actionsKey = key;
+      actions.textContent = '';
+      if (screen.draft) {
+        actions.append(
+          actionButton('Drop', false, () => callAsk(c, 'drop')),
+          actionButton('Send', true, () => callAsk(c, 'send')),
+        );
+      } else if (screen.question) {
+        const q = screen.question;
+        actions.append(actionButton('Decline', false, () => callAsk(c, 'answer', { agent: q.agent, choice: 'no' })));
+        if (q.plain_yes) actions.append(actionButton('Allow', true, () => callAsk(c, 'answer', { agent: q.agent, choice: 'yes' })));
+      }
+    }
+    // Not while the service is still working out what to say about it: a
+    // press then would be answered before the question has been put.
+    for (const btn of actions.children) btn.disabled = c.busy || c.thinking;
+  }
+
+  function rtviSend(c, type, data) {
+    if (!c.dc || c.dc.readyState !== 'open') return false;
+    c.dc.send(JSON.stringify({ label: 'rtvi-ai', type, id: String(++c.nextId), data }));
+    return true;
+  }
+
+  // A button on the call bar. The service acts and says what it did.
+  function callAsk(c, what, data) {
+    if (c !== call || c.busy) return;
+    if (!rtviSend(c, 'client-message', { t: what, d: data || {} })) return toast('The call is not connected', true);
+    c.busy = true;
+    clearTimeout(c.busyTimer);
+    c.busyTimer = setTimeout(() => {
+      c.busy = false;
+      renderCall();
+    }, 6000);
+    renderCall();
+  }
+
+  function onCallMessage(c, raw) {
+    if (c !== call || typeof raw !== 'string') return;
+    let msg;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!msg) return;
+    if (msg.type === 'signalling') {
+      if (msg.message && msg.message.type === 'peerLeft') endCall('Call ended');
+      return;
+    }
+    if (msg.label !== 'rtvi-ai') return;
+    const d = msg.data || {};
+    switch (msg.type) {
+      case 'bot-ready':
+        c.ready = true;
+        break;
+      case 'user-started-speaking':
+        c.userSpeaking = true;
+        break;
+      case 'user-stopped-speaking':
+        c.userSpeaking = false;
+        break;
+      case 'user-transcription':
+        if (d.final && typeof d.text === 'string' && d.text.trim()) {
+          c.heard = d.text.trim();
+          c.said = '';
+        }
+        break;
+      case 'bot-llm-started':
+        clearTimeout(c.thinkTimer);
+        c.thinking = true;
+        break;
+      case 'bot-llm-stopped':
+        // A tool call sits between two runs of the model; don't flicker.
+        clearTimeout(c.thinkTimer);
+        c.thinkTimer = setTimeout(() => {
+          c.thinking = false;
+          renderCall();
+        }, 1500);
+        break;
+      case 'bot-started-speaking':
+        c.botSpeaking = true;
+        break;
+      case 'bot-stopped-speaking':
+        c.botSpeaking = false;
+        c.fresh = true;
+        break;
+      case 'bot-output':
+        // Sent twice per sentence: when it starts to be spoken, and after.
+        if (typeof d.text === 'string' && d.spoken === false && d.will_be_spoken !== false) {
+          // A new stretch of speech replaces the last one.
+          if (c.fresh) c.said = '';
+          c.fresh = false;
+          c.said = (c.said + ' ' + d.text).trim().slice(-600);
+        }
+        break;
+      case 'server-message':
+        if (d.kind === 'screen') {
+          c.screen = d;
+          c.busy = false;
+          followCall(c);
+        }
+        break;
+      case 'server-response':
+        c.busy = false;
+        break;
+      case 'error-response':
+        c.busy = false;
+        toast(typeof d.error === 'string' ? d.error : 'That did not work', true);
+        break;
+      default:
+        return;
+    }
+    renderCall();
+  }
+
+  // Shows the agent the call is about. herdr's focus is shared, so this moves
+  // it on every screen attached to the session, as picking the agent in herdr
+  // would. Only when the call turns to another agent, so that switching by
+  // hand during a call is not undone a moment later.
+  async function followCall(c) {
+    const about = c.screen && (c.screen.draft || c.screen.question || c.screen.focus);
+    if (!about || about.pane_id === c.followed) return;
+    c.followed = about.pane_id;
+    if (about.pane_id === state.focused_pane_id) return;
+    try {
+      await api('POST', 'api/focus', { pane_id: about.pane_id });
+      // Not this page's own doing as far as the terminal knows: re-attach.
+      lastTermInput = 0;
+      if (c === call) await refreshState();
+    } catch {}
+  }
+
+  async function sendCandidates(c) {
+    if (!c.pcId || !c.candidates.length) return;
+    const list = c.candidates.splice(0);
+    try {
+      await api('PATCH', 'api/voice/offer', { session: c.session, pc_id: c.pcId, candidates: list });
+    } catch {}
+  }
+
+  async function keepAwake(c) {
+    try {
+      if (navigator.wakeLock && !document.hidden) c.wake = await navigator.wakeLock.request('screen');
+    } catch {}
+  }
+
+  function micProblem(err) {
+    if (err && err.name === 'NotAllowedError') return 'The microphone is not allowed for this page';
+    if (err && err.name === 'NotFoundError') return 'No microphone found';
+    return (err && err.message) || 'The call could not start';
+  }
+
+  async function startCall() {
+    if (call) return;
+    const c = (call = {
+      pc: null,
+      dc: null,
+      mic: null,
+      session: '',
+      pcId: '',
+      candidates: [],
+      nextId: 0,
+      ready: false,
+      muted: false,
+      userSpeaking: false,
+      botSpeaking: false,
+      thinking: false,
+      fresh: true,
+      said: '',
+      heard: '',
+      screen: null,
+      busy: false,
+    });
+    text.blur();
+    callbar.hidden = false;
+    document.body.classList.add('calling');
+    $('call-mute').setAttribute('aria-pressed', 'false');
+    renderCall();
+    try {
+      c.mic = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      if (call !== c) return c.mic.getTracks().forEach((t) => t.stop());
+      const start = await api('POST', 'api/voice/start');
+      if (call !== c) return;
+      c.session = start.session;
+      const pc = (c.pc = new RTCPeerConnection({ iceServers: start.ice_servers || [] }));
+      for (const track of c.mic.getAudioTracks()) pc.addTrack(track, c.mic);
+      pc.addEventListener('track', (ev) => {
+        callAudio.srcObject = ev.streams[0] || new MediaStream([ev.track]);
+        callAudio.play().catch(() => {});
+      });
+      pc.addEventListener('icecandidate', (ev) => {
+        if (!ev.candidate || !ev.candidate.candidate) return;
+        c.candidates.push({
+          candidate: ev.candidate.candidate,
+          sdp_mid: ev.candidate.sdpMid || '0',
+          sdp_mline_index: ev.candidate.sdpMLineIndex || 0,
+        });
+        sendCandidates(c);
+      });
+      pc.addEventListener('connectionstatechange', () => {
+        if (pc.connectionState === 'failed') endCall('The call was lost', true);
+      });
+      const dc = (c.dc = pc.createDataChannel('chat', { ordered: true }));
+      dc.addEventListener('open', () => {
+        rtviSend(c, 'client-ready', { version: '1.0.0', about: { library: 'tailherdr' } });
+        // The service takes a silent channel for a lost phone.
+        c.ping = setInterval(() => {
+          if (dc.readyState === 'open') dc.send('ping: ' + Date.now());
+        }, 1000);
+      });
+      dc.addEventListener('message', (ev) => onCallMessage(c, ev.data));
+      await pc.setLocalDescription(await pc.createOffer());
+      const answer = await api('POST', 'api/voice/offer', { session: c.session, sdp: pc.localDescription.sdp, type: 'offer' });
+      if (call !== c) return;
+      c.pcId = answer.pc_id;
+      await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+      sendCandidates(c);
+      keepAwake(c);
+    } catch (err) {
+      if (call === c) endCall(micProblem(err), true);
+    }
+  }
+
+  function endCall(message, isError) {
+    const c = call;
+    if (!c) return;
+    call = null;
+    clearInterval(c.ping);
+    clearTimeout(c.thinkTimer);
+    clearTimeout(c.busyTimer);
+    try {
+      if (c.dc) c.dc.close();
+    } catch {}
+    try {
+      if (c.pc) c.pc.close();
+    } catch {}
+    if (c.mic) c.mic.getTracks().forEach((t) => t.stop());
+    if (c.wake) c.wake.release().catch(() => {});
+    callAudio.srcObject = null;
+    callbar.hidden = true;
+    document.body.classList.remove('calling');
+    $('call-actions').textContent = '';
+    if (message) toast(message, isError);
+  }
+
+  $('call').addEventListener('mousedown', (ev) => ev.preventDefault());
+  $('call').addEventListener('click', startCall);
+  $('call-end').addEventListener('click', () => endCall());
+  $('call-mute').addEventListener('click', () => {
+    const c = call;
+    if (!c || !c.mic) return;
+    c.muted = !c.muted;
+    for (const track of c.mic.getAudioTracks()) track.enabled = !c.muted;
+    $('call-mute').setAttribute('aria-pressed', String(c.muted));
+    $('call-mute').setAttribute('aria-label', c.muted ? 'Unmute microphone' : 'Mute microphone');
+    renderCall();
+  });
+  // The screen lock is lost when the page is hidden; take it again on return.
+  document.addEventListener('visibilitychange', () => {
+    if (call && !document.hidden) keepAwake(call);
+  });
+  window.addEventListener('pagehide', () => endCall());
+
+  // An older server has no voice route and a server without the setting says
+  // so; either way the button stays hidden.
+  if (navigator.mediaDevices && window.RTCPeerConnection) {
+    api('GET', 'api/voice')
+      .then((v) => {
+        $('call').hidden = !(v && v.enabled);
+      })
+      .catch(() => {});
+  }
+
   // ------------------------------------------------------------ start
 
   renderKeys();
