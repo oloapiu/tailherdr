@@ -573,6 +573,7 @@
       stateError = err.message;
     }
     renderTarget();
+    if (call) tellFocus(call);
     // Only while this page is in use: an open but idle page must not keep
     // taking the size away from someone typing at the computer.
     if (!moved && Date.now() - lastActivity < 4000) claimSize();
@@ -1297,7 +1298,9 @@
     const screen = c.screen || {};
     const waiting = screen.draft || screen.question;
     const about = waiting || screen.focus;
-    $('call-agent').textContent = about ? about.agent : '';
+    // The number is what the user can say in place of the name.
+    const number = screen.focus && about.pane_id === screen.focus.pane_id ? screen.focus.number : null;
+    $('call-agent').textContent = about ? (number ? `${number} · ${about.agent}` : about.agent) : '';
 
     const line = $('call-line');
     line.textContent = '';
@@ -1317,7 +1320,7 @@
     // Rebuilt only when what is waiting changes, so a button is never swapped
     // out from under a finger by a new line of speech.
     const actions = $('call-actions');
-    const key = JSON.stringify([screen.draft || null, screen.question || null]);
+    const key = JSON.stringify([screen.draft || null, screen.question || null, c.autoSend]);
     if (key !== c.actionsKey) {
       c.actionsKey = key;
       actions.textContent = '';
@@ -1330,11 +1333,34 @@
         const q = screen.question;
         actions.append(actionButton('Decline', false, () => callAsk(c, 'answer', { agent: q.agent, choice: 'no' })));
         if (q.plain_yes) actions.append(actionButton('Allow', true, () => callAsk(c, 'answer', { agent: q.agent, choice: 'yes' })));
+      } else {
+        // Nothing waits: the place of the buttons holds the switch that makes
+        // a message go out without "Send it?".
+        const auto = actionButton(c.autoSend ? 'Auto-send is on' : 'Auto-send is off', false, () => setAutoSend(c, !c.autoSend));
+        auto.id = 'call-auto';
+        auto.setAttribute('aria-pressed', String(c.autoSend));
+        actions.append(auto);
       }
     }
     // Not while the service is still working out what to say about it: a
     // press then would be answered before the question has been put.
-    for (const btn of actions.children) btn.disabled = c.busy || c.thinking;
+    for (const btn of actions.children) btn.disabled = btn.id === 'call-auto' ? !c.ready : c.busy || c.thinking;
+  }
+
+  function setAutoSend(c, on) {
+    if (c !== call) return;
+    c.autoSend = on;
+    store.set('voice.autosend', on ? '1' : '');
+    rtviSend(c, 'client-message', { t: 'auto_send', d: { on } });
+    renderCall();
+  }
+
+  // The call is on the agent this page shows: tell the service when that
+  // changes, whoever changed it.
+  function tellFocus(c) {
+    const pane = state.focused_pane_id;
+    if (c !== call || !c.ready || !pane || pane === c.toldPane) return;
+    if (rtviSend(c, 'client-message', { t: 'focus', d: { pane_id: pane } })) c.toldPane = pane;
   }
 
   function rtviSend(c, type, data) {
@@ -1374,6 +1400,8 @@
     switch (msg.type) {
       case 'bot-ready':
         c.ready = true;
+        if (c.autoSend) rtviSend(c, 'client-message', { t: 'auto_send', d: { on: true } });
+        tellFocus(c);
         break;
       case 'user-started-speaking':
         c.userSpeaking = true;
@@ -1492,6 +1520,8 @@
       heard: '',
       screen: null,
       busy: false,
+      autoSend: store.get('voice.autosend') === '1',
+      toldPane: null,
     });
     text.blur();
     callbar.hidden = false;

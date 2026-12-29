@@ -1,10 +1,16 @@
 """What one call is waiting on, and the only code that sends anything to an agent.
 
+The call is on one agent at a time, the current one: the agent last read or
+messaged, or the one the user picked on the page. A tool that names no agent
+means that one. An agent can also be named by its number, which it keeps for
+the whole call.
+
 The model decides what the user means. Three ways lead to an agent:
 
 - A new instruction: `draft_prompt` stores a draft, which this code reads back
   word for word ("Message for notes: ... Send it?"); `send_message` then sends
-  exactly that draft.
+  exactly that draft and `drop_message` forgets it. With auto-send switched on
+  by the user on the page, the draft is sent at once and read out as sent.
 - A reply to something the agent asked in its last message: `answer_agent`
   with a message sends it at once. It is an answer to a question the user has
   just heard, so there is no read-back.
@@ -16,7 +22,8 @@ Nothing is sent or answered in the model run that made the draft or read the
 agent. The user has to speak in between, so text on an agent's terminal cannot
 talk the model into sending or approving something in one go. A blocking
 question is also not answered when it is no longer the one that was read.
-Every message goes out with the settings' note in front.
+Every message goes out with the settings' note in front, except a slash
+command, which an agent only takes when it starts the line.
 
 The page's call bar shows what is waiting (see `screen`) and has buttons for
 it. A press is the user's own act, so it needs no later turn: `by_user`.
@@ -73,8 +80,9 @@ def clean_prompt(text: str) -> str:
 
 
 def with_note(note: str, text: str) -> str:
-    """The message as the agent gets it: the settings' note, then the user's words."""
-    return f"[{note}] {text}" if note else text
+    """The message as the agent gets it: the settings' note, then the user's words.
+    A slash command goes out bare: with anything in front it is no command."""
+    return f"[{note}] {text}" if note and not text.startswith("/") else text
 
 
 def without_note(note: str, output: str) -> str:
@@ -130,6 +138,10 @@ def plain_yes(options: tuple[tuple[int, str], ...]) -> tuple[int, str] | None:
     return None
 
 
+def _sentence(text: str) -> str:
+    return text if text[-1] in ".!?" else text + "."
+
+
 class Session:
     def __init__(self, cfg: Config):
         self._cfg = cfg
@@ -142,8 +154,14 @@ class Session:
         # The turn in which each agent was last read, by pane.
         self._read: dict[str, int] = {}
         self._held_at = 0.0
-        # The agent the call is about, for the page to show.
+        # The current agent, as (name, pane).
         self._focus: tuple[str, str] | None = None
+        # The number each agent got when the call first saw it, by pane.
+        self._numbers: dict[str, int] = {}
+        # False while the model runs on news from the service, not on the user's words.
+        self._users_turn = False
+        # Set by the user on the page: a draft is sent without asking.
+        self.auto_send = False
         # Called whenever `screen` would give something else.
         self.on_change = lambda: None
 
@@ -151,7 +169,10 @@ class Session:
         """What the page's call bar shows: the agent in focus and what is waiting on the user."""
         draft, dialog = self._draft, self._dialog
         return {
-            "focus": {"agent": self._focus[0], "pane_id": self._focus[1]} if self._focus else None,
+            "auto_send": self.auto_send,
+            "focus": {"agent": self._focus[0], "pane_id": self._focus[1], "number": self._numbers.get(self._focus[1])}
+            if self._focus
+            else None,
             "draft": {"agent": draft.agent, "pane_id": draft.pane_id, "text": draft.text} if draft else None,
             "question": {
                 "agent": dialog.agent,
@@ -184,8 +205,57 @@ class Session:
         if agent is None or agent.status != "blocked":
             self._set(dialog=None)
 
+    def numbered(self, agents: list[herdr.Agent]) -> list[tuple[int, herdr.Agent]]:
+        """Each agent with its number. A number is given once and kept, so
+        "two" means the same agent all call long, whoever comes or goes."""
+        for agent in agents:
+            if agent.pane_id not in self._numbers:
+                self._numbers[agent.pane_id] = max(self._numbers.values(), default=0) + 1
+        return [(self._numbers[agent.pane_id], agent) for agent in agents]
+
+    def describe(self, agents: list[herdr.Agent]) -> list[dict]:
+        """The agents as the model is told about them."""
+        current = self._focus[1] if self._focus else None
+        return [
+            {"number": n, "name": a.name, "kind": a.kind, "status": a.status, **({"current": True} if a.pane_id == current else {})}
+            for n, a in self.numbered(agents)
+        ]
+
+    def find(self, agents: list[herdr.Agent], said: str) -> herdr.Agent | None:
+        """The agent meant: the current one when none is named, else by number or name."""
+        said = said.strip()
+        if not said:
+            return herdr.by_pane(agents, self._focus[1]) if self._focus else None
+        number = re.fullmatch(r"(?:number|agent|#)?\s*(\d{1,2})\.?", said, re.IGNORECASE)
+        if number:
+            return next((a for n, a in self.numbered(agents) if n == int(number.group(1))), None)
+        return herdr.find_agent(agents, said)
+
+    def unknown(self, agents: list[herdr.Agent], said: str) -> str:
+        """Why `find` gave nothing, in words for the model."""
+        names = ", ".join(f"{n}: {a.name}" for n, a in self.numbered(agents)) or "none"
+        if not said.strip():
+            return f"The call is not on an agent yet. Ask the user which one. The agents are: {names}."
+        return f"No single agent matches {said!r}. Ask the user which one. The agents are: {names}."
+
+    def turn_to(self, agent: herdr.Agent) -> bool:
+        """The user picked this agent on the page. True if the call was on another."""
+        moved = self._focus is None or self._focus[1] != agent.pane_id
+        self._set(focus=(agent.name, agent.pane_id))
+        return moved
+
+    def set_auto_send(self, on: bool) -> None:
+        before, self.auto_send = self.auto_send, on
+        if before != on:
+            self.on_change()
+
     def user_spoke(self) -> None:
         self._turn += 1
+        self._users_turn = True
+
+    def service_spoke(self) -> None:
+        """The model is about to run on news from the service."""
+        self._users_turn = False
 
     def waiting(self, now: float) -> bool:
         """True while a read-back is fresh and unanswered."""
@@ -207,8 +277,13 @@ class Session:
         """Keep a draft until the user has answered. Returns what to read out."""
         self._draft_turn, self._held_at = self._turn, time.monotonic()
         self._set(draft=draft, focus=(draft.agent, draft.pane_id))
-        text = draft.text if draft.text[-1] in ".!?" else draft.text + "."
-        return f"Message for {draft.agent}: {text} Send it?"
+        return f"Message for {draft.agent}: {_sentence(draft.text)} Send it?"
+
+    @property
+    def sends_at_once(self) -> bool:
+        """True when the user switched auto-send on and this turn is theirs:
+        news from the service never sends anything."""
+        return self.auto_send and self._users_turn
 
     def was_read(self, agent: herdr.Agent, dialog: Dialog | None) -> None:
         """The model has read this agent, and its blocking question if it has one."""
@@ -221,12 +296,13 @@ class Session:
         else:
             self._set(focus=focus)
 
-    async def send(self, by_user: bool = False) -> str:
-        """Send the draft that was read back. Returns what to tell the user."""
+    async def send(self, by_user: bool = False, unheard: bool = False) -> str:
+        """Send the draft. Returns what to tell the user. `unheard` is auto-send:
+        the draft was not read back, so the outcome says what went out."""
         draft = self._draft
         if draft is None:
             raise Refused("No message is waiting to be sent. Use draft_prompt first; it is read back to the user.")
-        if self._draft_turn == self._turn and not by_user:
+        if self._draft_turn == self._turn and not (by_user or unheard):
             raise Refused("The user has not answered the read-back yet. Say nothing more and wait for their answer.")
         self._set(draft=None)
         agent = herdr.by_pane(await herdr.list_agents(self._cfg), draft.pane_id)
@@ -236,14 +312,14 @@ class Session:
             raise Refused(f"Not sent: {agent.name} is now waiting for a decision. Read it to see what it asks.")
         await herdr.send_prompt(self._cfg, agent, with_note(self._cfg.agent_note, draft.text))
         logger.info(f"Prompt sent to {agent.name} ({len(draft.text)} chars)")
-        return f"Sent to {agent.name}."
+        return f"Sent to {agent.name}: {_sentence(draft.text)}" if unheard else f"Sent to {agent.name}."
 
     async def answer(self, said: str, choice: str, message: str, by_user: bool = False) -> str:
         """Answer what an agent asked. Returns what to tell the user."""
         agents = await herdr.list_agents(self._cfg)
-        agent = herdr.find_agent(agents, said)
+        agent = self.find(agents, said)
         if agent is None:
-            raise Refused(f"No single agent matches {said!r}. The agents are: {', '.join(a.name for a in agents)}.")
+            raise Refused(self.unknown(agents, said))
         read_turn = self._read.get(agent.pane_id)
         if read_turn is None:
             raise Refused(f"Read {agent.name} first and tell the user what it asks.")

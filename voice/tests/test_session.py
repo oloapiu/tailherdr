@@ -64,6 +64,11 @@ def test_the_note_is_taken_out_of_what_is_read():
     assert with_note("", "Run the tests") == "Run the tests"
 
 
+def test_a_slash_command_goes_out_without_the_note():
+    assert with_note(NOTE, "/compact") == "/compact"
+    assert with_note(NOTE, "Run /compact later") == f"[{NOTE}] Run /compact later"
+
+
 @pytest.fixture
 def world(monkeypatch):
     """A herdr with two agents that records what is sent to it."""
@@ -259,7 +264,7 @@ def test_the_screen_shows_what_is_waiting_and_buttons_need_no_later_turn(world):
     s.on_change = lambda: seen.append(s.screen())
     s.hold_draft(DRAFT)
     assert seen[-1]["draft"] == {"agent": "webshop", "pane_id": "w1:p1", "text": "Add a coupon field"}
-    assert seen[-1]["focus"] == {"agent": "webshop", "pane_id": "w1:p1"}
+    assert seen[-1]["focus"] == {"agent": "webshop", "pane_id": "w1:p1", "number": None}
     assert run(s.send(by_user=True)) == "Sent to webshop."  # same turn: the user pressed Send
     assert seen[-1]["draft"] is None
 
@@ -286,3 +291,46 @@ def refused_now(fn) -> str:
     with pytest.raises(Refused) as why:
         fn()
     return str(why.value)
+
+
+# --- the current agent, numbers, auto-send
+
+
+def test_agents_keep_their_number_for_the_call(world):
+    s = new()
+    assert [(d["number"], d["name"]) for d in s.describe(world["agents"])] == [(1, "webshop"), (2, "billing-api")]
+    docs = Agent("docs", "w3:p1", "codex", "idle", "docs", "")
+    # webshop leaves and docs joins: billing-api is still two.
+    assert [(d["number"], d["name"]) for d in s.describe([BILLING, docs])] == [(2, "billing-api"), (3, "docs")]
+    assert s.find([BILLING, docs], "2") == BILLING
+    assert s.find([BILLING, docs], "Number 3.") == docs
+    assert s.find([BILLING, docs], "1") is None
+    assert s.find([BILLING, docs], "billing") == BILLING
+
+
+def test_no_name_means_the_current_agent(world):
+    s = new()
+    assert s.find(world["agents"], "") is None
+    assert "not on an agent yet" in s.unknown(world["agents"], "") and "1: webshop" in s.unknown(world["agents"], "")
+    s.numbered(world["agents"])
+    s.turn_to(WEBSHOP)  # picked on the page
+    assert s.find(world["agents"], " ") == WEBSHOP
+    assert s.screen()["focus"] == {"agent": "webshop", "pane_id": "w1:p1", "number": 1}
+    assert [d.get("current") for d in s.describe(world["agents"])] == [True, None]
+    s.was_read(BILLING, DIALOG)  # reading another agent moves the call to it
+    assert s.find(world["agents"], "") == BILLING
+
+
+def test_auto_send_sends_the_draft_unheard_and_says_what_went_out(world):
+    s = new(NOTE)
+    assert not s.sends_at_once
+    s.set_auto_send(True)
+    assert s.sends_at_once and s.screen()["auto_send"] is True
+    s.hold_draft(DRAFT)
+    assert run(s.send(unheard=True)) == "Sent to webshop: Add a coupon field."
+    assert world["sent"] == [("prompt", "w1:p1", f"[{NOTE}] Add a coupon field")]
+    # News from the service never sends anything, auto-send or not.
+    s.service_spoke()
+    assert not s.sends_at_once
+    s.user_spoke()
+    assert s.sends_at_once

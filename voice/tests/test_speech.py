@@ -14,3 +14,8 @@ def test_other_text_is_left_alone():
 
 def test_markup_is_dropped():
     assert speakable("**Done** with `make` <b>now</b>, 3 < 4") == "Done with make b>now/b>, 3 < 4"
+
+
+def test_a_slash_command_is_spoken_with_its_slash():
+    assert speakable("Message for notes: /compact. Send it?") == "Message for notes: slash compact. Send it?"
+    assert speakable("either/or and 3/4") == "either/or and 3/4"

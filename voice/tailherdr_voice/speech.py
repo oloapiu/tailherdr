@@ -14,9 +14,15 @@ _TTS_RESERVED = re.compile(r"<(?=[A-Za-z/!])|[*{}`#]")
 _PATH = re.compile(r"(?<![\w/.:~-])~?(?:/[\w.@+-]+){2,}/?")
 
 
+# A slash command, as in "Message for notes: /compact." The speech front end
+# drops the slash, and "compact" alone is not what would be sent.
+# Only where a message starts: elsewhere a slash is part of ordinary text.
+_COMMAND = re.compile(r"(^|: )/([A-Za-z][\w-]*)(?![\w/])")
+
+
 def _last_name(match: re.Match) -> str:
     return match.group(0).rstrip("/").rsplit("/", 1)[-1]
 
 
 def speakable(text: str) -> str:
-    return _TTS_RESERVED.sub("", _PATH.sub(_last_name, text))
+    return _TTS_RESERVED.sub("", _COMMAND.sub(r"\1slash \2", _PATH.sub(_last_name, text)))

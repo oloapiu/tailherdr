@@ -13,9 +13,7 @@ PREFIX = "TAILHERDR_VOICE_"
 # cannot tell that the user is listening instead of reading; a message typed at
 # the desk has no note, so nothing needs switching off afterwards.
 DEFAULT_AGENT_NOTE = (
-    "Voice message: I am away from the screen and an assistant reads your reply to me aloud. "
-    'End your reply with one line that starts with "Summary:" and says in at most two plain sentences '
-    "what you did or found. If you need something from me, ask one short question there."
+    "Voice mode: I am listening, not reading. Reply clearly and concisely, in plain sentences that can be read aloud."
 )
 MAX_NOTE_CHARS = 600
 

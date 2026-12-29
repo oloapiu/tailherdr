@@ -42,13 +42,17 @@ def event_text(event: Event) -> str:
     if event.kind == "blocked":
         return (
             f"{EVENT} The agent {name} has stopped and is waiting for the user's decision. The user has not asked "
-            f"anything. Call read_agent for {name}, then tell the user what it asks. Start with: {name} needs you."
+            f"anything. Call read_agent with agent {name!r} without saying anything first, then tell the user what it asks. Start with: {name} needs you."
         )
     return (
         f"{EVENT} The agent {name} has just finished its task. The user has not asked anything. "
-        f"Call read_agent for {name}, then tell the user in one or two sentences what it did, and what it asks "
+        f"Call read_agent with agent {name!r} without saying anything first, then tell the user in one or two sentences what it did, and what it asks "
         f"the user if its message ends with a question. Start with: {name} finished."
     )
+
+
+def picked_text(name: str) -> str:
+    return f"{EVENT} The user picked the agent {name} on their screen. It is the current agent now. Say nothing about this."
 
 
 def is_event(message) -> bool:

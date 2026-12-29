@@ -483,6 +483,8 @@ body.calling #composer { display: none; }
 #call-actions button:active { background: var(--line); }
 #call-actions button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 #call-actions button:disabled { opacity: 0.5; cursor: default; }
+#call-auto { color: var(--muted); font-weight: 500; }
+#call-auto[aria-pressed="true"] { color: var(--text); border-color: var(--accent); }
 #call-mute { background: var(--raised); color: var(--text); }
 #call-mute .slash { display: none; }
 #call-mute[aria-pressed="true"] { background: var(--alert); color: #fff; }

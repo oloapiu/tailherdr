@@ -50,7 +50,7 @@ from pipecat.workers.runner import WorkerRunner
 from . import config, herdr, prompt, tools
 from .session import Refused, Session
 from .speech import speakable
-from .watch import POLL_SECS, Activity, Watch, event_text, is_event
+from .watch import POLL_SECS, Activity, Watch, event_text, is_event, picked_text
 
 # The speech recognizer takes 16 kHz. Magpie accepts output rates up to 22050;
 # Pipecat's default of 24000 is rejected.
@@ -97,7 +97,9 @@ class TurnGate(FrameProcessor):
             activity.touch()
         elif isinstance(frame, LLMContextFrame) and direction == FrameDirection.DOWNSTREAM:
             messages = frame.context.get_messages()
-            if not (messages and is_event(messages[-1])):
+            if messages and is_event(messages[-1]):
+                self._session.service_spoke()
+            else:
                 self._session.user_spoke()
             activity.run_started()
         await self.push_frame(frame, direction)
@@ -261,9 +263,25 @@ async def bot(runner_args: RunnerArguments) -> None:
 
     @task.rtvi.event_handler("on_client_message")
     async def on_client_message(rtvi, message):
-        """A button on the call bar: send or drop the waiting message, or answer an agent."""
+        """The call bar: a button that sends or drops the waiting message or
+        answers an agent, the auto-send switch, or the agent the user turned to."""
         data = message.data if isinstance(message.data, dict) else {}
         try:
+            if message.type == "auto_send":
+                session.set_auto_send(data.get("on") is True)
+                logger.info(f"Auto-send {'on' if session.auto_send else 'off'}")
+                await rtvi.send_server_response(message, {})
+                return
+            if message.type == "focus":
+                # The page shows another pane. If it is an agent, the call is now on it.
+                agents = await herdr.list_agents(cfg)
+                session.numbered(agents)
+                agent = herdr.by_pane(agents, str(data.get("pane_id", "")))
+                if agent is not None and session.turn_to(agent) and ready["greeted"]:
+                    # The model is told, so that "it" means this agent from now on. It does not answer.
+                    context.add_message({"role": "user", "content": picked_text(agent.name)})
+                await rtvi.send_server_response(message, {})
+                return
             if message.type == "send":
                 said = await session.send(by_user=True)
             elif message.type == "drop":

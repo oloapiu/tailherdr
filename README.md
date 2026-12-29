@@ -125,13 +125,20 @@ a full-screen app.
 
 ## Voice (optional)
 
-A microphone button next to Send starts a call. You talk, and a voice service
-running beside herdr listens, looks at your agents and answers aloud:
+A microphone button next to Send starts a call. The call is a direct line to
+one agent at a time: the one on your screen when the call starts. A voice
+service running beside herdr passes on what you say and tells you what the
+agent did:
 
-- **"What did the notes agent do?"** It reads that agent's latest output and
-  tells you in a sentence or two.
-- **"Tell notes to add a test for that."** It drafts the message in your words,
-  reads it back, and sends it when you say yes.
+- **The greeting** lists your agents with a number each: "One, notes, idle.
+  Two, webshop, working." You can say the number in place of the name.
+- **"What did it do?"** It reads the agent's latest output and tells you in a
+  sentence or two. Ask for more detail and you get more.
+- **"Add a test for that."** Anything meant for the agent becomes a message,
+  tidied of fillers and mishearings. It is read back, and sent when you say
+  yes. "No" drops it. "Slash compact" sends `/compact`.
+- **"Switch to two"**, "the blocked one", or picking another agent on the
+  screen moves the line to that agent.
 - **An agent asks you something.** You answer in your own words and it passes
   the answer on. If the agent waits at an approval prompt, "yes" allows it,
   "no" declines it, and "no, do this instead" declines it and sends the rest as
@@ -206,21 +213,23 @@ To turn voice off again, remove the `TAILHERDR_VOICE_URL` line from
 ### Good to know about calls
 
 - A coding agent cannot tell that you are listening instead of reading. Every
-  message sent by voice therefore starts with a short note: you are away from
-  the screen, end the reply with a line that starts with "Summary:", ask one
-  short question if you need something. Messages typed in the composer carry no
-  note. Agents that rarely stop at approval prompts (Claude Code's auto mode,
-  for example) suit a call best: their questions come as plain text, which you
-  just answer.
+  message sent by voice therefore starts with a short note: voice mode, reply
+  clearly and concisely, in sentences that can be read aloud. Slash commands
+  go out without it, and so do messages typed in the composer. Agents that
+  rarely stop at approval prompts (Claude Code's auto mode, for example) suit
+  a call best: their questions come as plain text, which you just answer.
 - A new instruction is read back before it is sent. A reply to something an
-  agent just asked is sent at once.
+  agent just asked is sent at once. With **Auto-send** switched on in the call
+  bar, new instructions also go out at once, and you hear what was sent.
+- A call cannot interrupt an agent that is working. Press Escape on the key
+  strip.
 - The buttons on the call bar cover yes and no. For another option of a prompt,
   such as "don't ask again", say "option two" or press it on the key strip.
 - The phone has to stay unlocked with the page in front. The page keeps the
   screen on during a call; locking the phone or switching apps stops the
   microphone.
 - Answers that need a look at an agent took 4 to 11 seconds on the setup above,
-  after a quick "let me check". The model's thinking is most of that.
+  after a few words about what it is looking at. The model's thinking is most of that.
 - The sound travels straight between the phone and the computer as WebRTC, over
   the tailnet. Only the call setup goes through tailherdr. That worked without
   a STUN or TURN server here; if a call connects but stays silent, the Pipecat
@@ -278,10 +287,14 @@ includes text it reads from agents' terminals, which may come from anywhere (a
 web page an agent fetched, a file in a repository). What stands between such
 text and your agents:
 
-- The model has five tools and no shell: list the agents, read one agent's
-  output, draft a message, send the draft, answer an agent.
+- The model has six tools and no shell: list the agents, read one agent's
+  output, draft a message, send the draft, drop the draft, answer an agent.
 - Nothing is sent or answered in the same turn in which the model drafted the
   message or read the agent. You have to speak, or press a button, in between.
+  Auto-send lifts this for drafted messages: the model's wording of what you
+  said then goes out unheard, which you only learn from the "Sent" that
+  follows. It is off until you switch it on, and it never applies to approval
+  prompts or to turns the service starts itself.
 - A draft is read back by the service word for word, and exactly that text is
   sent. An approval prompt is only answered if it is still the one that was
   read, and "yes" only ever picks an option that is a plain yes.
