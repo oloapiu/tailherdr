@@ -148,7 +148,7 @@ agent did:
 - **An agent finishes or needs you.** It says so without being asked.
 
 <p>
-  <img src="docs/call.png" width="300" alt="A voice call: the terminal shows the agent, and the call bar below it shows a dictated message with Drop and Send buttons">
+  <img src="docs/call.png" width="300" alt="A voice call: the terminal shows the agent, a card shows the dictated message, and the call bar below it has Drop and Send buttons">
 </p>
 
 During a call the composer makes room for a call bar. Its first row shows
