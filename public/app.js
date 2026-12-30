@@ -217,32 +217,49 @@
   const KEYS = [
     { label: 'esc', seq: '\x1b' },
     { label: '⇧tab', seq: '\x1b[Z', raw: true },
-    { label: 'tab', seq: '\t' },
     { label: '↑', arrow: 'A' },
     { label: '↓', arrow: 'B' },
     { label: '⏎', seq: '\r' },
-    { label: '←', arrow: 'D' },
-    { label: '→', arrow: 'C' },
-    { label: '^C', seq: '\x03', raw: true },
-    { label: 'prefix', seq: '\x00' },
-    { label: 'ctrl', mod: 'ctrl' },
-    { label: 'alt', mod: 'alt' },
-    { gap: true },
-    { label: 'copy', action: 'copy' },
-    { label: 'paste', action: 'paste' },
-    { label: 'keyboard', action: 'keyboard' },
-    { label: 'A−', action: 'smaller' },
-    { label: 'A+', action: 'bigger' },
+    { label: '⋯', action: 'more', name: 'More keys' },
   ];
+  // Behind `⋯`: the keys needed less often, then the tools for the page itself.
+  const MORE_KEYS = [
+    [
+      { label: 'tab', seq: '\t' },
+      { label: '←', arrow: 'D' },
+      { label: '→', arrow: 'C' },
+      { label: '^C', seq: '\x03', raw: true },
+      { label: 'prefix', seq: '\x00' },
+      { label: 'ctrl', mod: 'ctrl' },
+      { label: 'alt', mod: 'alt' },
+    ],
+    [
+      { label: 'copy', action: 'copy' },
+      { label: 'paste', action: 'paste' },
+      { label: 'keyboard', action: 'keyboard' },
+      { label: 'A−', action: 'smaller' },
+      { label: 'A+', action: 'bigger' },
+    ],
+  ];
+  let moreOpen = false;
+
+  function setMore(open) {
+    if (moreOpen === open) return;
+    moreOpen = open;
+    renderKeys();
+  }
 
   function pressKey(key) {
     if (key.mod) {
       sticky[key.mod] = !sticky[key.mod];
       return renderKeys();
     }
+    if (key.action === 'more') return setMore(!moreOpen);
+    // These take the screen or the keyboard, so the sheet gets out of the way.
+    if (key.action === 'keyboard' || key.action === 'copy' || key.action === 'paste') moreOpen = false;
     if (key.action === 'keyboard') return setKeyboard(!keyboardOn);
-    if (key.action === 'copy') return openSelect();
-    if (key.action === 'paste') return pasteClipboard();
+    if (key.action === 'copy') return renderKeys(), openSelect();
+    if (key.action === 'paste') return renderKeys(), pasteClipboard();
     if (key.action === 'smaller' || key.action === 'bigger') {
       fontSize = clamp(fontSize + (key.action === 'bigger' ? 1 : -1), 8, 24);
       store.set('fontSize', String(fontSize));
@@ -263,30 +280,40 @@
     sendInput(out);
   }
 
-  function renderKeys() {
-    const nav = $('keys');
-    const left = nav.scrollLeft;
-    nav.textContent = '';
-    for (const key of KEYS) {
-      if (key.gap) {
-        const gap = document.createElement('span');
-        gap.className = 'gap';
-        nav.append(gap);
-        continue;
-      }
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = key.label;
-      const on = (key.mod && sticky[key.mod]) || (key.action === 'keyboard' && keyboardOn);
-      btn.classList.toggle('on', !!on);
-      if (key.mod || key.action === 'keyboard') btn.setAttribute('aria-pressed', String(!!on));
-      // Keep focus (and the phone keyboard) wherever it already is.
-      btn.addEventListener('mousedown', (ev) => ev.preventDefault());
-      btn.addEventListener('click', () => pressKey(key));
-      nav.append(btn);
-    }
-    nav.scrollLeft = left;
+  function keyButton(key) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = key.label;
+    if (key.name) btn.setAttribute('aria-label', key.name);
+    // `⋯` is also lit while ctrl or alt waits for its key, which may be out of sight.
+    const on =
+      (key.mod && sticky[key.mod]) ||
+      (key.action === 'keyboard' && keyboardOn) ||
+      (key.action === 'more' && (moreOpen || sticky.ctrl || sticky.alt));
+    btn.classList.toggle('on', !!on);
+    if (key.mod || key.action === 'keyboard') btn.setAttribute('aria-pressed', String(!!on));
+    if (key.action === 'more') btn.setAttribute('aria-expanded', String(moreOpen));
+    // Keep focus (and the phone keyboard) wherever it already is.
+    btn.addEventListener('mousedown', (ev) => ev.preventDefault());
+    btn.addEventListener('click', () => pressKey(key));
+    return btn;
   }
+
+  function renderKeys() {
+    $('keys').replaceChildren(...KEYS.map(keyButton));
+    const more = $('keys-more');
+    more.hidden = !moreOpen;
+    more.replaceChildren(
+      ...MORE_KEYS.map((group) => {
+        const row = document.createElement('div');
+        row.append(...group.map(keyButton));
+        return row;
+      }),
+    );
+  }
+
+  // A touch on the terminal puts the sheet of extra keys away.
+  termEl.addEventListener('pointerdown', () => setMore(false));
 
   // herdr captures the mouse, so the wheel scrolls its panes. Phones have no
   // wheel: turn a vertical drag into wheel events and let xterm.js encode them.
@@ -534,7 +561,7 @@
 
   function renderTarget() {
     const target = currentTarget();
-    text.placeholder = target ? `Message ${paneName(target)}` : stateError || 'No pane focused';
+    text.placeholder = target ? paneName(target) : stateError || 'No pane focused';
     updateSend();
   }
 
@@ -1265,19 +1292,61 @@
 
   const CALL_STATES = {
     connecting: 'Connecting…',
+    lost: 'Reconnecting…',
     listening: 'Listening',
     hearing: 'Listening',
     thinking: 'Thinking…',
     speaking: 'Speaking',
     muted: 'Muted',
+    hold: 'On hold',
   };
 
   function callState(c) {
+    if (c.lost) return 'lost';
     if (!c.ready) return 'connecting';
     if (c.botSpeaking) return 'speaking';
-    if (c.muted) return 'muted';
+    if (c.muted || c.micMuted) return 'muted';
+    if (c.screen && c.screen.awake === false) return 'hold';
     if (c.userSpeaking) return 'hearing';
     return c.thinking ? 'thinking' : 'listening';
+  }
+
+  // Sounds, for a caller who is not looking: it listens again, it stopped
+  // listening, the line is lost. Each is a few short notes: [hertz, start].
+  const TONES = {
+    wake: [[660, 0], [880, 0.1]],
+    hold: [[660, 0], [440, 0.1]],
+    lost: [[330, 0], [330, 0.2], [330, 0.4]],
+  };
+  let toneCtx = null;
+
+  // Called from the tap that starts the call: a browser only lets a page make
+  // sound once the user has touched it.
+  function primeTones() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx && !toneCtx) toneCtx = new Ctx();
+      if (toneCtx && toneCtx.state === 'suspended') toneCtx.resume().catch(() => {});
+    } catch {}
+  }
+
+  function tone(kind) {
+    if (!toneCtx) return;
+    try {
+      if (toneCtx.state === 'suspended') toneCtx.resume().catch(() => {});
+      const start = toneCtx.currentTime + 0.02;
+      for (const [hertz, at] of TONES[kind]) {
+        const osc = toneCtx.createOscillator();
+        const gain = toneCtx.createGain();
+        osc.frequency.value = hertz;
+        gain.gain.setValueAtTime(0.0001, start + at);
+        gain.gain.exponentialRampToValueAtTime(0.2, start + at + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + at + 0.14);
+        osc.connect(gain).connect(toneCtx.destination);
+        osc.start(start + at);
+        osc.stop(start + at + 0.15);
+      }
+    } catch {}
   }
 
   function actionButton(label, primary, onPress) {
@@ -1294,21 +1363,34 @@
     if (!c) return;
     const now = callState(c);
     callbar.dataset.state = now;
-    $('call-state').textContent = CALL_STATES[now];
     const screen = c.screen || {};
+    $('call-state').textContent = CALL_STATES[now];
+    // With a service that can go on hold, a tap here wakes it or holds it.
+    $('call-status').classList.toggle('tappable', typeof screen.awake === 'boolean' && c.ready && !c.lost);
     const waiting = screen.draft || screen.question;
     const about = waiting || screen.focus;
     // The number is what the user can say in place of the name.
     const number = screen.focus && about.pane_id === screen.focus.pane_id ? screen.focus.number : null;
     $('call-agent').textContent = about ? (number ? `${number} · ${about.agent}` : about.agent) : '';
 
-    const line = $('call-line');
-    line.textContent = '';
-    $('call-text').classList.toggle('waiting', !!screen.draft);
+    // A message that waits for its yes is shown in full on a card over the
+    // bottom of the terminal. An agent's own question is on the terminal.
+    const card = $('call-card-text');
+    card.textContent = '';
+    $('call-card').hidden = !screen.draft;
     if (screen.draft) {
       const b = document.createElement('b');
       b.textContent = `Message for ${screen.draft.agent}: `;
-      line.append(b, screen.draft.text);
+      card.append(b, screen.draft.text);
+    }
+
+    const line = $('call-line');
+    line.textContent = '';
+    // On hold the caption says how to wake it, and a tap on it does.
+    const asleep = now === 'hold' && !waiting;
+    $('call-text').classList.toggle('tappable', asleep);
+    if (asleep) {
+      line.textContent = screen.wake_phrase ? `Say “${screen.wake_phrase}” or tap here to wake it.` : 'Tap here to wake it.';
     } else if (c.said) {
       line.textContent = c.said;
     } else if (c.heard) {
@@ -1319,8 +1401,11 @@
 
     // Rebuilt only when what is waiting changes, so a button is never swapped
     // out from under a finger by a new line of speech.
+    // The buttons take the place of the caption while something waits.
     const actions = $('call-actions');
-    const key = JSON.stringify([screen.draft || null, screen.question || null, c.autoSend]);
+    actions.hidden = !waiting;
+    $('call-text').hidden = !!waiting;
+    const key = JSON.stringify([screen.draft || null, screen.question || null]);
     if (key !== c.actionsKey) {
       c.actionsKey = key;
       actions.textContent = '';
@@ -1333,18 +1418,15 @@
         const q = screen.question;
         actions.append(actionButton('Decline', false, () => callAsk(c, 'answer', { agent: q.agent, choice: 'no' })));
         if (q.plain_yes) actions.append(actionButton('Allow', true, () => callAsk(c, 'answer', { agent: q.agent, choice: 'yes' })));
-      } else {
-        // Nothing waits: the place of the buttons holds the switch that makes
-        // a message go out without "Send it?".
-        const auto = actionButton(c.autoSend ? 'Auto-send is on' : 'Auto-send is off', false, () => setAutoSend(c, !c.autoSend));
-        auto.id = 'call-auto';
-        auto.setAttribute('aria-pressed', String(c.autoSend));
-        actions.append(auto);
       }
     }
     // Not while the service is still working out what to say about it: a
     // press then would be answered before the question has been put.
-    for (const btn of actions.children) btn.disabled = btn.id === 'call-auto' ? !c.ready : c.busy || c.thinking;
+    for (const btn of actions.children) btn.disabled = c.busy || c.thinking;
+    // The switch that makes a message go out without "Send it?".
+    const auto = $('call-auto');
+    auto.setAttribute('aria-pressed', String(c.autoSend));
+    auto.disabled = !c.ready;
   }
 
   function setAutoSend(c, on) {
@@ -1392,7 +1474,8 @@
     }
     if (!msg) return;
     if (msg.type === 'signalling') {
-      if (msg.message && msg.message.type === 'peerLeft') endCall('Call ended');
+      // The service went away, for example for a restart: call it again.
+      if (msg.message && msg.message.type === 'peerLeft') lostCall(c);
       return;
     }
     if (msg.label !== 'rtvi-ai') return;
@@ -1400,6 +1483,8 @@
     switch (msg.type) {
       case 'bot-ready':
         c.ready = true;
+        c.lost = false;
+        c.retries = 0;
         if (c.autoSend) rtviSend(c, 'client-message', { t: 'auto_send', d: { on: true } });
         tellFocus(c);
         break;
@@ -1445,6 +1530,11 @@
         break;
       case 'server-message':
         if (d.kind === 'screen') {
+          // The sound says what the bar shows: listening again, or on hold.
+          const before = c.screen ? c.screen.awake : undefined;
+          if (typeof before === 'boolean' && typeof d.awake === 'boolean' && before !== d.awake) {
+            tone(d.awake ? 'wake' : 'hold');
+          }
           c.screen = d;
           c.busy = false;
           followCall(c);
@@ -1511,7 +1601,10 @@
       candidates: [],
       nextId: 0,
       ready: false,
+      lost: false,
+      retries: 0,
       muted: false,
+      micMuted: false,
       userSpeaking: false,
       botSpeaking: false,
       thinking: false,
@@ -1524,6 +1617,7 @@
       toldPane: null,
     });
     text.blur();
+    primeTones();
     callbar.hidden = false;
     document.body.classList.add('calling');
     $('call-mute').setAttribute('aria-pressed', 'false');
@@ -1533,73 +1627,169 @@
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
       if (call !== c) return c.mic.getTracks().forEach((t) => t.stop());
-      const start = await api('POST', 'api/voice/start');
-      if (call !== c) return;
-      c.session = start.session;
-      const pc = (c.pc = new RTCPeerConnection({ iceServers: start.ice_servers || [] }));
-      for (const track of c.mic.getAudioTracks()) pc.addTrack(track, c.mic);
-      pc.addEventListener('track', (ev) => {
-        callAudio.srcObject = ev.streams[0] || new MediaStream([ev.track]);
-        callAudio.play().catch(() => {});
-      });
-      pc.addEventListener('icecandidate', (ev) => {
-        if (!ev.candidate || !ev.candidate.candidate) return;
-        c.candidates.push({
-          candidate: ev.candidate.candidate,
-          sdp_mid: ev.candidate.sdpMid || '0',
-          sdp_mline_index: ev.candidate.sdpMLineIndex || 0,
-        });
-        sendCandidates(c);
-      });
-      pc.addEventListener('connectionstatechange', () => {
-        if (pc.connectionState === 'failed') endCall('The call was lost', true);
-      });
-      const dc = (c.dc = pc.createDataChannel('chat', { ordered: true }));
-      dc.addEventListener('open', () => {
-        rtviSend(c, 'client-ready', { version: '1.0.0', about: { library: 'tailherdr' } });
-        // The service takes a silent channel for a lost phone.
-        c.ping = setInterval(() => {
-          if (dc.readyState === 'open') dc.send('ping: ' + Date.now());
-        }, 1000);
-      });
-      dc.addEventListener('message', (ev) => onCallMessage(c, ev.data));
-      await pc.setLocalDescription(await pc.createOffer());
-      const answer = await api('POST', 'api/voice/offer', { session: c.session, sdp: pc.localDescription.sdp, type: 'offer' });
-      if (call !== c) return;
-      c.pcId = answer.pc_id;
-      await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
-      sendCandidates(c);
+      // The system can mute the microphone itself, for example on a press of
+      // an earbud's stem: show it, with the sounds for hold and wake.
+      for (const track of c.mic.getAudioTracks()) {
+        for (const kind of ['mute', 'unmute']) {
+          track.addEventListener(kind, () => {
+            if (call !== c || c.micMuted === track.muted) return;
+            c.micMuted = track.muted;
+            tone(c.micMuted ? 'hold' : 'wake');
+            renderCall();
+          });
+        }
+      }
+      await connectCall(c);
       keepAwake(c);
     } catch (err) {
       if (call === c) endCall(micProblem(err), true);
     }
   }
 
+  // One connection to the voice service. A call makes a new one when the line
+  // is lost; the microphone and the screen lock stay.
+  async function connectCall(c) {
+    const start = await api('POST', 'api/voice/start');
+    if (call !== c) return;
+    c.session = start.session;
+    c.pcId = '';
+    c.candidates = [];
+    c.toldPane = null;
+    const pc = (c.pc = new RTCPeerConnection({ iceServers: start.ice_servers || [] }));
+    const mine = () => call === c && c.pc === pc;
+    for (const track of c.mic.getAudioTracks()) pc.addTrack(track, c.mic);
+    pc.addEventListener('track', (ev) => {
+      if (!mine()) return;
+      callAudio.srcObject = ev.streams[0] || new MediaStream([ev.track]);
+      callAudio.play().catch(() => {});
+    });
+    pc.addEventListener('icecandidate', (ev) => {
+      if (!mine() || !ev.candidate || !ev.candidate.candidate) return;
+      c.candidates.push({
+        candidate: ev.candidate.candidate,
+        sdp_mid: ev.candidate.sdpMid || '0',
+        sdp_mline_index: ev.candidate.sdpMLineIndex || 0,
+      });
+      sendCandidates(c);
+    });
+    pc.addEventListener('connectionstatechange', () => {
+      if (!mine()) return;
+      if (pc.connectionState === 'failed') return lostCall(c);
+      // A network blip often mends itself. Say so only if it lasts.
+      clearTimeout(c.blipTimer);
+      if (pc.connectionState === 'disconnected') {
+        c.blipTimer = setTimeout(() => {
+          if (!mine() || pc.connectionState !== 'disconnected') return;
+          c.lost = true;
+          tone('lost');
+          renderCall();
+        }, LOST_AFTER_MS);
+      } else if (pc.connectionState === 'connected' && c.lost && c.ready) {
+        c.lost = false;
+        tone('wake');
+        renderCall();
+      }
+    });
+    const dc = (c.dc = pc.createDataChannel('chat', { ordered: true }));
+    dc.addEventListener('open', () => {
+      if (!mine()) return;
+      rtviSend(c, 'client-ready', { version: '1.0.0', about: { library: 'tailherdr' } });
+      // The service takes a silent channel for a lost phone.
+      clearInterval(c.ping);
+      c.ping = setInterval(() => {
+        if (dc.readyState === 'open') dc.send('ping: ' + Date.now());
+      }, 1000);
+    });
+    dc.addEventListener('close', () => {
+      if (mine()) lostCall(c);
+    });
+    dc.addEventListener('message', (ev) => {
+      if (mine()) onCallMessage(c, ev.data);
+    });
+    await pc.setLocalDescription(await pc.createOffer());
+    const answer = await api('POST', 'api/voice/offer', { session: c.session, sdp: pc.localDescription.sdp, type: 'offer' });
+    if (!mine()) return;
+    c.pcId = answer.pc_id;
+    await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+    sendCandidates(c);
+  }
+
+  // How long a connection may be silent before the caller is told, and how
+  // long to wait before each new try. After the last one the call ends.
+  const LOST_AFTER_MS = 3000;
+  const RETRY_AFTER_MS = [1000, 2000, 4000, 8000, 15000, 15000, 30000, 30000, 60000, 60000, 60000, 60000];
+
+  function closeConnection(c) {
+    clearInterval(c.ping);
+    clearTimeout(c.blipTimer);
+    clearTimeout(c.thinkTimer);
+    clearTimeout(c.busyTimer);
+    const { pc, dc } = c;
+    c.pc = c.dc = null;
+    try {
+      if (dc) dc.close();
+    } catch {}
+    try {
+      if (pc) pc.close();
+    } catch {}
+  }
+
+  // The line is gone, and not because the user ended the call: say so with a
+  // sound and call again. The new connection greets, which tells a caller
+  // who is not looking that it is back.
+  function lostCall(c) {
+    if (c !== call || c.retryTimer) return;
+    closeConnection(c);
+    if (!c.lost) tone('lost');
+    Object.assign(c, { lost: true, ready: false, userSpeaking: false, botSpeaking: false, thinking: false, busy: false, screen: null });
+    c.actionsKey = null;
+    renderCall();
+    if (c.retries >= RETRY_AFTER_MS.length) return endCall('The call was lost', true);
+    c.retryTimer = setTimeout(async () => {
+      c.retryTimer = null;
+      if (c !== call) return;
+      c.retries += 1;
+      try {
+        await connectCall(c);
+      } catch {
+        lostCall(c);
+      }
+    }, RETRY_AFTER_MS[c.retries]);
+  }
+
   function endCall(message, isError) {
     const c = call;
     if (!c) return;
     call = null;
-    clearInterval(c.ping);
-    clearTimeout(c.thinkTimer);
-    clearTimeout(c.busyTimer);
-    try {
-      if (c.dc) c.dc.close();
-    } catch {}
-    try {
-      if (c.pc) c.pc.close();
-    } catch {}
+    clearTimeout(c.retryTimer);
+    closeConnection(c);
     if (c.mic) c.mic.getTracks().forEach((t) => t.stop());
     if (c.wake) c.wake.release().catch(() => {});
     callAudio.srcObject = null;
     callbar.hidden = true;
     document.body.classList.remove('calling');
     $('call-actions').textContent = '';
+    $('call-card').hidden = true;
     if (message) toast(message, isError);
   }
 
   $('call').addEventListener('mousedown', (ev) => ev.preventDefault());
   $('call').addEventListener('click', startCall);
   $('call-end').addEventListener('click', () => endCall());
+  // A tap on the state wakes a call that is on hold, or puts it on hold.
+  function setAwake(awake) {
+    const c = call;
+    if (!c || !c.ready || c.lost || !c.screen || typeof c.screen.awake !== 'boolean') return;
+    if (awake === c.screen.awake) return;
+    primeTones();
+    rtviSend(c, 'client-message', { t: 'attention', d: { awake } });
+  }
+  $('call-status').addEventListener('click', () => call && call.screen && setAwake(!call.screen.awake));
+  // On hold the caption is a second, larger place to tap.
+  $('call-text').addEventListener('click', () => setAwake(true));
+  $('call-auto').addEventListener('click', () => {
+    if (call) setAutoSend(call, !call.autoSend);
+  });
   $('call-mute').addEventListener('click', () => {
     const c = call;
     if (!c || !c.mic) return;

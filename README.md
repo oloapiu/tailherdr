@@ -11,8 +11,10 @@ client, and adds four things a phone needs:
 - **Image attachments.** Pictures are saved on the computer and their paths are
   added to the prompt, so the agent can read them. The picture button shows how
   many are attached; tap it to review or remove them.
-- **A key strip.** `esc`, `tab`, arrows, `ctrl`, `alt` and herdr's prefix key,
-  which a phone keyboard cannot type. Dragging on the terminal scrolls.
+- **A key strip.** `esc`, `⇧tab`, up, down and `⏎`, which a phone keyboard
+  cannot type. `⋯` opens the rest: `tab`, left, right, `^C`, `ctrl`, `alt`,
+  herdr's prefix key, and copy, paste, keyboard and text size. Dragging on the
+  terminal scrolls.
 - **Copy, paste and links.** Hold a finger on the terminal to freeze the screen
   as ordinary text you can select and copy; `paste` types the phone's clipboard
   into the terminal; tapping a web address offers to open it.
@@ -69,8 +71,8 @@ a full-screen app.
 
 - Each screen has its own view in herdr, and typing on a screen goes to the pane
   that screen shows. The composer can't see the phone's view, so it sends to the
-  pane herdr last switched to, and the placeholder names it ("Message
-  myproject · claude"). Pick a different one with herdr's own switcher.
+  pane herdr last switched to, and the hint in the empty composer names it
+  ("myproject · claude") until you tap the field. Pick a different one with herdr's own switcher.
 - If you switch pane on the computer, the page reconnects and follows, so
   prompts never go somewhere you can't see. Typing on the computer without
   switching does not move the phone.
@@ -80,11 +82,11 @@ a full-screen app.
 - Prompts to an agent are submitted with `herdr agent prompt`, which refuses if
   the agent is waiting at an approval dialog. Answer the dialog in the terminal
   (arrows and `⏎` on the key strip) and send again.
-- `ctrl` and `alt` are sticky: tap one, then a key. `keyboard` raises the phone
-  keyboard for typing straight into the terminal.
+- `ctrl` and `alt` (behind `⋯`) are sticky: tap one, then a key. `keyboard`
+  raises the phone keyboard for typing straight into the terminal.
 - The live terminal cannot be selected: it is redrawn many times a second, which
   would drop a selection, and herdr takes taps as clicks and drags as scrolling.
-  Holding a finger still on it (or `copy` on the key strip) freezes the screen
+  Holding a finger still on it (or `copy` behind `⋯`) freezes the screen
   as ordinary page text, with the word under the finger selected. Adjust the
   selection the way the phone normally does, then tap "Copy". Output keeps
   arriving underneath; "Done" or a tap elsewhere returns to it.
@@ -103,7 +105,7 @@ a full-screen app.
   does not run it line by line. iOS asks to confirm with its own "Paste" bubble.
 - `prefix` sends herdr's prefix key, the one pressed before a herdr command
   (`prefix` then `c` opens a tab). It is set to `ctrl+space`; if yours is
-  different, change it in the `KEYS` table in `public/app.js`.
+  different, change it in the `MORE_KEYS` table in `public/app.js`.
 - herdr sizes a tab for the screen that last typed in it. Touching the page
   takes the size back for the phone; typing on the computer takes it back there.
   When the page follows a switch made on the computer it also takes that tab's
@@ -149,11 +151,38 @@ agent did:
   <img src="docs/call.png" width="300" alt="A voice call: the terminal shows the agent, and the call bar below it shows a dictated message with Drop and Send buttons">
 </p>
 
-During a call the composer makes room for a call bar. It shows whether the
-service is listening, thinking or speaking, what it last said, and the message
-or question that waits for your answer, with buttons that do the same as
-saying yes or no. The terminal switches to the agent the call is about. herdr
-has one focus for all its screens, so it switches on the computer too.
+During a call the composer makes room for a call bar. Its first row shows
+whether the service is listening, thinking or speaking and which agent the call
+is on, next to the Auto-send switch, mute and end. Below that is what it last
+said. A message that waits for your yes is shown in full on a card over the
+bottom of the terminal, and the bar gets Drop and Send; an approval prompt gets
+Decline and Allow. They do the same as saying yes or no. The terminal switches
+to the agent the call is about. herdr has one focus for all its screens, so it
+switches on the computer too.
+
+### An open line
+
+Give the service a name and a call can stay open for hours, for when your
+hands and eyes are busy and the phone sits on a charger:
+
+- **It goes on hold** after 15 seconds of silence, or when you say "that's
+  all". On hold it listens only for its name. Everything else it hears is
+  dropped where the speech is recognized: it reaches no model, no caption and
+  no log.
+- **"Hey Spark"** wakes it (with `TAILHERDR_VOICE_NAME=Spark`), and so does a
+  tap on the call bar. Awake, you just talk, without the name. A new call
+  starts awake.
+- **It wakes itself** to tell you that an agent finished or needs you, and you
+  can answer right away.
+- **You hear which state it is in.** A rising tone means it listens, a falling
+  tone means it went on hold, three low tones mean the line was lost. The call
+  bar says the same.
+- **A message that waits for your yes** keeps waiting through a hold: "Hey
+  Spark, send it" still works a minute later.
+- **A lost line comes back by itself.** The page reconnects, for several
+  minutes, when the network or the service drops.
+
+Without a name the call listens all the time, as before.
 
 ### What it needs
 
@@ -175,7 +204,7 @@ blueprint; its `scripts/download-nemo-speech-models.sh` fetches their models.
 The chat model decides what you mean and which tool to use, so it has to be
 good at that. A fast model with reasoning switched off skipped lookups and once
 said it had sent a message when it had not. `voice/evals/tool_choice.py` asks a
-model 25 typical things and counts how often it picks the right tool; run it
+model about 50 typical things and counts how often it picks the right tool; run it
 against a model before you rely on it.
 
 ### Set it up
@@ -206,6 +235,10 @@ To turn voice off again, remove the `TAILHERDR_VOICE_URL` line from
 | `TAILHERDR_VOICE_ASR_MODEL`, `TAILHERDR_VOICE_TTS_MODEL` | Model names on those servers, if not the ones above. |
 | `TAILHERDR_VOICE_TTS_VOICE` | The voice. Magpie has Aria, Jason, John, Leo and Sofia. |
 | `TAILHERDR_VOICE_ANNOUNCE` | `0` stops it from speaking up when an agent finishes or needs you. |
+| `TAILHERDR_VOICE_NAME` | A name, such as `Spark`, makes the call an open line (see above). Pick one the recognizer hears well. Empty, the call listens all the time. |
+| `TAILHERDR_VOICE_HOLD_AFTER` | Seconds of silence before it goes on hold (default 15). |
+| `TAILHERDR_VOICE_NAME_ALSO` | Other spellings to accept for the name, comma-separated, if the recognizer keeps writing it another way. |
+| `TAILHERDR_VOICE_LOG_UNHEARD` | `1` writes what it heard on hold to the service's log at debug level, to find such spellings. Leave it off otherwise. |
 | `TAILHERDR_VOICE_AGENT_NOTE` | The note put in front of every message it sends (see below). Empty sends none. |
 | `TAILHERDR_VOICE_READ_LINES` | How many lines of an agent's output it reads (default 120). |
 | `TAILHERDR_VOICE_SESSION`, `TAILHERDR_VOICE_HERDR` | herdr session and program, if not the ones tailherdr uses. |
@@ -228,6 +261,14 @@ To turn voice off again, remove the `TAILHERDR_VOICE_URL` line from
 - The phone has to stay unlocked with the page in front. The page keeps the
   screen on during a call; locking the phone or switching apps stops the
   microphone.
+- The wake phrase is matched as text in what the recognizer wrote, so it wakes
+  only when "hey" and the name come out right, or the name is one of the first
+  two words. While it is awake, anything said in the room counts as yours; the
+  read-back before sending is what catches that.
+- A computer that goes to sleep takes the agents and the call with it. With
+  `TAILHERDR_KEEP_AWAKE=1` in tailherdr's settings, sleep is held off while a
+  call is open or an agent is working (`systemd-inhibit` on Linux, `caffeinate`
+  on macOS).
 - Answers that need a look at an agent took 4 to 11 seconds on the setup above,
   after a few words about what it is looking at. The model's thinking is most of that.
 - The sound travels straight between the phone and the computer as WebRTC, over
@@ -252,6 +293,7 @@ To turn voice off again, remove the `TAILHERDR_VOICE_URL` line from
 | `TAILHERDR_UPLOAD_DIR` | Where images go (default `~/.cache/tailherdr/uploads`). |
 | `TAILHERDR_UPLOAD_TTL_DAYS` | Images older than this are deleted (default 7). |
 | `TAILHERDR_MAX_UPLOAD_MB` | Largest accepted image (default 25). |
+| `TAILHERDR_KEEP_AWAKE` | `1` keeps the computer from sleeping while an agent is working or a call is open. |
 | `TAILHERDR_VOICE_URL` | Where the voice service listens, such as `http://127.0.0.1:7870`. Unset, there is no call button. `scripts/install-voice.sh` sets it. |
 
 ## Security
@@ -289,6 +331,7 @@ text and your agents:
 
 - The model has six tools and no shell: list the agents, read one agent's
   output, draft a message, send the draft, drop the draft, answer an agent.
+  With a name it has a seventh, which puts the call on hold.
 - Nothing is sent or answered in the same turn in which the model drafted the
   message or read the agent. You have to speak, or press a button, in between.
   Auto-send lifts this for drafted messages: the model's wording of what you

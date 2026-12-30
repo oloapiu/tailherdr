@@ -231,25 +231,27 @@ body.selecting #keys { display: none; }
 
 /* ---- key strip */
 
+/* Six keys that fit a phone without scrolling. The rest are behind `⋯`. */
 #keys {
   flex: 0 0 auto;
   display: flex;
   gap: 6px;
   padding: 6px 8px;
-  overflow-x: auto;
-  scrollbar-width: none;
   background: var(--panel);
   border-top: 1px solid var(--line);
 }
-#keys::-webkit-scrollbar { display: none; }
 /* Not needed while writing, and the space is better spent on the terminal. */
-body.composing #keys { display: none; }
+body.composing #keys,
+body.composing #keys-more,
+body.selecting #keys-more { display: none; }
 
-#keys button {
-  flex: 0 0 auto;
-  min-width: 38px;
+#keys button,
+#keys-more button {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 96px;
   height: 36px;
-  padding: 0 9px;
+  padding: 0 4px;
   border-radius: 8px;
   background: var(--raised);
   border: 1px solid var(--line);
@@ -257,13 +259,29 @@ body.composing #keys { display: none; }
   color: var(--text);
   white-space: nowrap;
 }
-#keys button:active { background: var(--line); }
-#keys button.on {
+#keys button:active,
+#keys-more button:active { background: var(--line); }
+#keys button.on,
+#keys-more button.on {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-text);
 }
-#keys .gap { flex: 0 0 6px; }
+
+/* What floats over the bottom of the terminal: the sheet of extra keys and,
+   in a call, the message that waits for its yes. Showing them does not resize
+   the terminal. */
+#float { flex: 0 0 0; height: 0; position: relative; z-index: 3; }
+#float-in { position: absolute; left: 0; right: 0; bottom: 0; }
+#keys-more,
+#call-card {
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -10px 24px rgba(0, 0, 0, 0.35);
+}
+#keys-more { display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+#keys-more[hidden] { display: none; }
+#keys-more div { display: flex; gap: 6px; }
 
 /* ---- composer */
 
@@ -378,6 +396,8 @@ body:not(.composing) #text {
   line-height: 40px;
 }
 #text::placeholder { color: var(--muted); }
+/* The hint names the pane; it goes as soon as the field is tapped, before any typing. */
+#text:focus::placeholder { color: transparent; }
 
 .icon {
   position: relative;
@@ -410,11 +430,15 @@ body.calling #composer { display: none; }
 }
 #callbar[hidden] { display: none; }
 
-#call-head {
+#call-head { display: flex; align-items: center; gap: 8px; }
+/* The state and the agent. A tap here wakes the call or puts it on hold. */
+#call-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-self: stretch;
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 20px;
   font-size: 13px;
   color: var(--muted);
 }
@@ -430,23 +454,49 @@ body.calling #composer { display: none; }
 #callbar[data-state="thinking"] #call-dot { background: var(--busy); animation: call-pulse 1s ease-in-out infinite; }
 #callbar[data-state="speaking"] #call-dot { background: var(--accent); }
 #callbar[data-state="muted"] #call-dot { background: var(--alert); }
+#callbar[data-state="hold"] #call-dot { background: transparent; box-shadow: inset 0 0 0 2px var(--muted); }
+#callbar[data-state="hold"] #call-state { color: var(--muted); }
+#callbar[data-state="lost"] #call-dot { background: var(--alert); animation: call-pulse 1s ease-in-out infinite; }
+#call-status.tappable,
+#call-text.tappable { cursor: pointer; }
 @keyframes call-pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) {
-  #callbar[data-state="thinking"] #call-dot { animation: none; }
+  #callbar[data-state="thinking"] #call-dot,
+  #callbar[data-state="lost"] #call-dot { animation: none; }
 }
-#call-state { color: var(--text); font-weight: 600; }
+#call-state { flex: 0 0 auto; color: var(--text); font-weight: 600; }
 #call-agent {
-  margin-left: auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* Three lines. Speech shows its newest lines; a message that waits for an
-   answer shows from its start. */
+#call-head .icon { width: 36px; height: 36px; border-radius: 10px; }
+#call-auto {
+  flex: 0 0 auto;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+#call-auto[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+#call-auto:disabled { opacity: 0.5; }
+#call-mute { background: var(--raised); color: var(--text); }
+#call-mute .slash { display: none; }
+#call-mute[aria-pressed="true"] { background: var(--alert); color: #fff; }
+#call-mute[aria-pressed="true"] .slash { display: inline; }
+#call-end { margin-left: 6px; background: var(--alert); color: #fff; }
+
+/* One slot of a fixed height: the newest two lines of speech, or the buttons
+   while something waits for an answer. */
+#call-row { height: 40px; }
 #call-text {
-  height: 61px;
+  height: 40px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -455,18 +505,12 @@ body.calling #composer { display: none; }
   line-height: 20px;
   color: var(--muted);
 }
-#call-text.waiting { justify-content: flex-start; color: var(--text); }
-#call-text.waiting #call-line {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
-}
+#call-text[hidden] { display: none; }
 #call-line { margin: 0; overflow-wrap: anywhere; }
 #call-line b { font-weight: 600; color: var(--muted); }
 
-#call-row { display: flex; align-items: center; gap: 8px; }
-#call-actions { flex: 1 1 auto; min-width: 0; display: flex; gap: 8px; }
+#call-actions { height: 40px; display: flex; gap: 8px; }
+#call-actions[hidden] { display: none; }
 #call-actions button {
   flex: 1 1 0;
   min-width: 0;
@@ -483,13 +527,18 @@ body.calling #composer { display: none; }
 #call-actions button:active { background: var(--line); }
 #call-actions button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 #call-actions button:disabled { opacity: 0.5; cursor: default; }
-#call-auto { color: var(--muted); font-weight: 500; }
-#call-auto[aria-pressed="true"] { color: var(--text); border-color: var(--accent); }
-#call-mute { background: var(--raised); color: var(--text); }
-#call-mute .slash { display: none; }
-#call-mute[aria-pressed="true"] { background: var(--alert); color: #fff; }
-#call-mute[aria-pressed="true"] .slash { display: inline; }
-#call-end { background: var(--alert); color: #fff; }
+
+#call-card { padding: 10px 12px; font-size: 15px; line-height: 20px; color: var(--text); }
+#call-card[hidden] { display: none; }
+#call-card-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  overflow: hidden;
+}
+#call-card-text b { font-weight: 600; color: var(--muted); }
 
 /* ---- copy view */
 
