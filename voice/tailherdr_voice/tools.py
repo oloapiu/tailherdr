@@ -5,7 +5,9 @@ is read back to the user, and `drop_message` forgets it. `send_message` and
 `answer_agent` are the two that act, and both go through session.py, which
 refuses them until the user has spoken after the proposal or the question.
 A tool that names no agent means the one the call is on. `hold`, only in a
-service with a name, stops the listening (see attention.py).
+service with a name, stops the listening (see attention.py). `remember` and
+`forget`, only in a service with a memory file, change the user's notes (see
+memory.py), and only on the user's own words.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from pipecat.services.llm_service import FunctionCallParams
 
 from . import herdr
 from .config import Config
+from .memory import Memory, MemoryError_
 from .session import Dialog, Draft, Refused, Session, clean_prompt, dialog_text, parse_dialog, without_note
 
 # What a model reads of a pane is capped: long output is slow to process and
@@ -126,15 +129,48 @@ HOLD = FunctionSchema(
     required=[],
 )
 
+REMEMBER = FunctionSchema(
+    name="remember",
+    description=(
+        "Save a note for this and every later call. Only when the user asks you to remember something in what they "
+        "just said, such as 'remember that I call webshop the shop' or 'from now on keep it to one sentence'. "
+        "Say nothing with it: the system tells the user what was saved."
+    ),
+    properties={
+        "note": {
+            "type": "string",
+            "description": (
+                "The note: one short sentence that makes sense on its own later, written about 'the user' and never "
+                "with 'I' or 'my', such as 'The user's name is Alex.' or 'The user calls the webshop agent the store.'"
+            ),
+        },
+    },
+    required=["note"],
+)
+
+FORGET = FunctionSchema(
+    name="forget",
+    description=(
+        "Remove one of the notes the user asked you to remember. Only when the user asks for it. "
+        "Say nothing with it: the system tells the user what was removed."
+    ),
+    properties={
+        "note": {"type": "string", "description": "The note to remove, word for word as it is in your notes."},
+    },
+    required=["note"],
+)
+
 SCHEMA = ToolsSchema(standard_tools=[LIST_AGENTS, READ_AGENT, DRAFT_PROMPT, SEND_MESSAGE, DROP_MESSAGE, ANSWER_AGENT])
 
 
-def schema(named: bool) -> ToolsSchema:
-    """The tools the model gets. Only a service with a name can go on hold."""
-    return ToolsSchema(standard_tools=[*SCHEMA.standard_tools, HOLD]) if named else SCHEMA
+def schema(named: bool, memory: bool = False) -> ToolsSchema:
+    """The tools the model gets. Only a service with a name can go on hold,
+    and only one with a memory file can remember."""
+    extra = ([HOLD] if named else []) + ([REMEMBER, FORGET] if memory else [])
+    return ToolsSchema(standard_tools=[*SCHEMA.standard_tools, *extra]) if extra else SCHEMA
 
 
-def register(llm, cfg: Config, session: Session, watch=None, attention=None) -> None:
+def register(llm, cfg: Config, session: Session, watch=None, attention=None, memory: Memory | None = None) -> None:
     """Attach the tool handlers to an LLM service."""
 
     async def act(params: FunctionCallParams, action) -> None:
@@ -263,8 +299,46 @@ def register(llm, cfg: Config, session: Session, watch=None, attention=None) -> 
             {"done": "On hold. Say nothing."}, properties=FunctionCallResultProperties(run_llm=False)
         )
 
+    async def change_notes(params: FunctionCallParams, change, said: str) -> None:
+        """Save or remove a note, and say so in fixed words. The notes as they
+        are now go back to the model, which got the older ones when the call began."""
+        if not session.own_words():
+            await params.result_callback(
+                {"not_done": "Notes change only on the user's own request, in a turn in which no agent was read."}
+            )
+            return
+        try:
+            note = change(str(params.arguments.get("note") or ""))
+        except MemoryError_ as why:
+            await params.result_callback({"not_done": str(why)})
+            return
+        except OSError as err:
+            logger.warning(f"Memory file: {err}")
+            await params.result_callback({"not_done": "The memory file could not be written."})
+            return
+        logger.info(f"Memory: {said.lower()} a note ({len(note)} chars)")
+        spoken = f"{said}: {note if note[-1] in '.!?' else note + '.'}"
+        await params.llm.push_frame(TTSSpeakFrame(spoken))
+        await params.result_callback(
+            {
+                "done": spoken,
+                "note": "The user has been told exactly this. Say nothing more about it.",
+                "notes_now": memory.notes(),
+            },
+            properties=FunctionCallResultProperties(run_llm=False),
+        )
+
+    async def remember(params: FunctionCallParams) -> None:
+        await change_notes(params, memory.add, "Remembered")
+
+    async def forget(params: FunctionCallParams) -> None:
+        await change_notes(params, memory.remove, "Forgotten")
+
     if attention is not None and attention.enabled:
         llm.register_function("hold", hold)
+    if memory is not None:
+        llm.register_function("remember", remember)
+        llm.register_function("forget", forget)
     llm.register_function("list_agents", list_agents)
     llm.register_function("read_agent", read_agent)
     llm.register_function("draft_prompt", draft_prompt)

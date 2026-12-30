@@ -361,3 +361,16 @@ def test_auto_send_sends_the_draft_unheard_and_says_what_went_out(world):
     assert not s.sends_at_once
     s.user_spoke()
     assert s.sends_at_once
+
+
+def test_notes_change_only_on_the_users_own_words():
+    s = Session(Config())
+    assert not s.own_words()  # nobody has spoken yet
+    s.user_spoke()
+    assert s.own_words()
+    s.was_read(Agent("notes", "p1", "claude", "idle", "w1", "/tmp"), None)
+    assert not s.own_words()  # a terminal was read in this turn
+    s.user_spoke()
+    assert s.own_words()
+    s.service_spoke()
+    assert not s.own_words()  # the model runs on news, not on the user

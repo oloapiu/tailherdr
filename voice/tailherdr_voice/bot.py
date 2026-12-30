@@ -52,6 +52,7 @@ from pipecat.workers.runner import WorkerRunner
 
 from . import config, herdr, prompt, tools
 from .attention import Attention
+from .memory import Memory
 from .awake import keep_awake
 from .session import Refused, Session
 from .speech import speakable
@@ -251,10 +252,16 @@ async def bot(runner_args: RunnerArguments) -> None:
         text_transforms=[("*", _speakable)],
     )
 
-    context = LLMContext([{"role": "system", "content": prompt.system(cfg.name)}], tools=tools.schema(attention.enabled))
+    # The user's notes are read when the call starts; a change made in the call
+    # reaches the model through the tool's own result.
+    memory = Memory(cfg.memory_file) if cfg.memory_file else None
+    context = LLMContext(
+        [{"role": "system", "content": prompt.system(cfg.name, memory.notes() if memory else None)}],
+        tools=tools.schema(attention.enabled, memory is not None),
+    )
     session = Session(cfg)
     watch, activity = Watch(), Activity()
-    tools.register(llm, cfg, session, watch, attention)
+    tools.register(llm, cfg, session, watch, attention, memory)
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(

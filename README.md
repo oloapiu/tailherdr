@@ -184,6 +184,25 @@ hands and eyes are busy and the phone sits on a charger:
 
 Without a name the call listens all the time, as before.
 
+### A small memory
+
+With `TAILHERDR_VOICE_MEMORY=on` the voice keeps a short file of notes,
+`~/.config/tailherdr/voice-memory.md`, and is given all of it when a call
+starts.
+
+- **It saves a note only when you ask**, in whatever words: "remember that I
+  call webshop the store", "from now on keep it to one sentence", "when I say
+  pie test I mean pytest". It says back what it saved, written about "the
+  user" so that it is clear later whom a note is about: "Remembered: The user
+  calls the webshop agent the store."
+- **"Forget the note about the store"** removes one, and "what do you
+  remember" lists them.
+- **The file is yours.** One note per line, each starting with `- `; edit it by
+  hand whenever you like. It holds at most 30 notes of 200 characters.
+- **Notes change how it speaks and what words mean to it.** They do not change
+  what the service does by itself: when it goes on hold, what it announces, the
+  read-back, the approvals.
+
 ### What it needs
 
 The speech and the thinking are done by models you run yourself, anywhere the
@@ -239,6 +258,7 @@ To turn voice off again, remove the `TAILHERDR_VOICE_URL` line from
 | `TAILHERDR_VOICE_HOLD_AFTER` | Seconds of silence before it goes on hold (default 15). |
 | `TAILHERDR_VOICE_NAME_ALSO` | Other spellings to accept for the name, comma-separated, if the recognizer keeps writing it another way. |
 | `TAILHERDR_VOICE_LOG_UNHEARD` | `1` writes what it heard on hold to the service's log at debug level, to find such spellings. Leave it off otherwise. |
+| `TAILHERDR_VOICE_MEMORY` | `on` gives it a memory file (see above), or give a path of your own. Off by default. |
 | `TAILHERDR_VOICE_AGENT_NOTE` | The note put in front of every message it sends (see below). Empty sends none. |
 | `TAILHERDR_VOICE_READ_LINES` | How many lines of an agent's output it reads (default 120). |
 | `TAILHERDR_VOICE_SESSION`, `TAILHERDR_VOICE_HERDR` | herdr session and program, if not the ones tailherdr uses. |
@@ -331,7 +351,11 @@ text and your agents:
 
 - The model has six tools and no shell: list the agents, read one agent's
   output, draft a message, send the draft, drop the draft, answer an agent.
-  With a name it has a seventh, which puts the call on hold.
+  With a name it has a seventh, which puts the call on hold. With a memory it
+  has two more, which add and remove a note. Notes become part of its
+  instructions in every later call, so they are saved only in a turn that you
+  started and in which it read no agent's terminal; and no note can lift the
+  rules below, which the service enforces itself.
 - Nothing is sent or answered in the same turn in which the model drafted the
   message or read the agent. You have to speak, or press a button, in between.
   Auto-send lifts this for drafted messages: the model's wording of what you

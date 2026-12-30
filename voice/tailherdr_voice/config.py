@@ -72,6 +72,8 @@ class Config:
     # Also log the words that were dropped while on hold. For finding out why
     # the name did not wake the call; it writes down whatever is said in the room.
     log_unheard: bool = False
+    # The file of notes the user asked the voice to remember (see memory.py). Empty: no memory.
+    memory_file: str = ""
 
     @property
     def session_args(self) -> list[str]:
@@ -104,6 +106,16 @@ def load() -> Config:
     if any(not w.replace(" ", "").isalpha() for w in (name, *name_also) if w):
         raise ConfigError(f"{PREFIX}NAME and {PREFIX}NAME_ALSO must be spoken words: letters only")
 
+    # Off unless asked for: "on" means the usual place, anything else is a path.
+    memory_file = _env("MEMORY")
+    if memory_file.lower() in ("0", "off", "no", "false"):
+        memory_file = ""
+    elif memory_file.lower() in ("1", "on", "yes", "true"):
+        home = os.environ.get("XDG_CONFIG_HOME", "").strip() or os.path.join(os.path.expanduser("~"), ".config")
+        memory_file = os.path.join(home, "tailherdr", "voice-memory.md")
+    elif memory_file:
+        memory_file = os.path.abspath(os.path.expanduser(memory_file))
+
     defaults = Config()
     return Config(
         asr_server=_env("ASR_SERVER", defaults.asr_server),
@@ -124,5 +136,6 @@ def load() -> Config:
         name_also=name_also if name else (),
         hold_after=_int("HOLD_AFTER", defaults.hold_after, 5, 3600),
         log_unheard=_env("LOG_UNHEARD").lower() in ("1", "on", "yes", "true"),
+        memory_file=memory_file,
         keep_awake=os.environ.get("TAILHERDR_KEEP_AWAKE", "").strip().lower() in ("1", "on", "yes", "true"),
     )

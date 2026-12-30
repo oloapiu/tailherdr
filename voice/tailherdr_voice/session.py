@@ -252,6 +252,12 @@ class Session:
     def user_spoke(self) -> None:
         self._turn += 1
         self._users_turn = True
+    def own_words(self) -> bool:
+        """True while the model runs on what the user just said and has read no
+        agent's terminal in this turn. What is remembered becomes part of the
+        instructions of every later call, so it must not come from a terminal."""
+        return self._users_turn and self._turn not in self._read.values()
+
     def service_spoke(self) -> None:
         """The model is about to run on news from the service."""
         self._users_turn = False

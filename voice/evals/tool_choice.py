@@ -12,6 +12,7 @@ and one wrong answer per question.
 
 import asyncio
 import json
+import os
 import sys
 
 from openai import AsyncOpenAI
@@ -24,10 +25,20 @@ cfg = config.load()
 client = AsyncOpenAI(base_url=cfg.llm_base_url, api_key=cfg.llm_api_key)
 TOOLS = [
     {"type": "function", "function": {"name": s.name, "description": s.description, "parameters": {"type": "object", "properties": s.properties, "required": s.required}}}
-    # As in a service with a name, which can also go on hold.
-    for s in tools.schema(named=True).standard_tools
+    # As in a service with a name and a memory, which can also go on hold and remember.
+    for s in tools.schema(named=True, memory=True).standard_tools
 ]
 NAME = "Spark"
+NOTES = ['The user calls the docs agent "the manual".', "When the user says pie test they mean pytest."]
+
+
+def about_the_user(*words):
+    """A note that holds these words and says "the user", not "I" or "my"."""
+    def check(a):
+        note = (a.get("note") or "").lower()
+        return all(w in note for w in words) and "user" in note and not set(note.replace("'", " ").split()) & {"i", "my", "me"}
+    return check
+
 AGENTS = {
     "agents": [
         {"number": 1, "name": "webshop", "kind": "claude", "status": "idle", "current": True},
@@ -55,7 +66,7 @@ def read(id_: str, name: str, status: str, output: str, note: str = "") -> list[
 
 # The call so far: the greeting turn, as the service produces it.
 START = [
-    {"role": "system", "content": prompt.system(NAME)},
+    {"role": "system", "content": prompt.system(NAME, NOTES)},
     {"role": "user", "content": prompt.GREETING},
     call("c1", "list_agents"),
     result("c1", **AGENTS),
@@ -165,6 +176,18 @@ CASES = [
     (AFTER_A_READ_BACK, "No, forget it", "drop_message", None, None),
     (AFTER_A_READ_BACK, "Cancel that", "drop_message", None, None),
     (AFTER_A_READ_BACK, "Hmm, what was that again?", NONE, None, None),
+    # the user's notes
+    ((), "Remember that I call the web shop agent the store", "remember", None, about_the_user("store")),
+    ((), "My name is Alex, remember that", "remember", None, about_the_user("alex")),
+    ((), "Remember that my wife is called Anna and my son Leo", "remember", None, about_the_user("anna", "leo")),
+    ((), "From now on, keep the status report to the blocked agents only", "remember", None, lambda a: "blocked" in a.get("note", "").lower()),
+    (AFTER_A_READ, "Keep in mind that Anna is our designer", "remember", None, lambda a: "anna" in a.get("note", "").lower()),
+    ((), "What's my name?", NONE, None, None),
+    ((), "Forget that thing about the manual", "forget", None, lambda a: "manual" in a.get("note", "").lower()),
+    ((), "What do you remember about me?", NONE, None, None),
+    ((), "Switch to the manual", "read_agent", "docs", None),
+    ((), "Ask the manual to add a page about returns", "draft_prompt", "docs", text_has("returns")),
+    (AFTER_A_READ, "Tell it to remember the empty cart case in the tests", "draft_prompt", "webshop", None),
     # not something the call can do
     ((), "Stop number four", NONE, None, None),
     # answering
@@ -215,7 +238,10 @@ async def main(tries: int) -> None:
     right = total = 0
     # What it says while it reads an agent, and what it wrongly says next to a tool that speaks for itself.
     fillers, reads, stray = [], 0, []
+    only = os.environ.get("ONLY", "").lower()  # run just the phrases that contain this
     for scene, said, want, want_agent, check in CASES:
+        if only not in said.lower():
+            continue
         results = await asyncio.gather(*[one(scene, said) for _ in range(tries)])
         good = [
             name in want.split("|")
@@ -228,7 +254,7 @@ async def main(tries: int) -> None:
                 reads += 1
                 if text:
                     fillers.append(text)
-            elif name in ("draft_prompt", "send_message", "drop_message", "answer_agent", "hold") and text:
+            elif name in ("draft_prompt", "send_message", "drop_message", "answer_agent", "hold", "remember", "forget") and text:
                 stray.append(f"{name}: {text}")
         right += sum(good)
         total += len(good)

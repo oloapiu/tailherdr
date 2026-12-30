@@ -53,6 +53,10 @@ TAILHERDR_VOICE_TTS_VOICE=John
 # silence and wakes when you say "hey" and the name. Empty: it always listens.
 TAILHERDR_VOICE_NAME=
 
+# "on" lets it remember what you ask it to ("remember that I call webshop the
+# store") in ~/.config/tailherdr/voice-memory.md. Empty: no memory.
+TAILHERDR_VOICE_MEMORY=
+
 TAILHERDR_VOICE_HERDR=$(command -v herdr)
 SETTINGS
   )
