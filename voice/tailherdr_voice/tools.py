@@ -4,7 +4,8 @@
 is read back to the user, and `drop_message` forgets it. `send_message` and
 `answer_agent` are the two that act, and both go through session.py, which
 refuses them until the user has spoken after the proposal or the question.
-A tool that names no agent means the one the call is on.
+A tool that names no agent means the one the call is on. `hold`, only in a
+service with a name, stops the listening (see attention.py).
 """
 
 from __future__ import annotations
@@ -115,10 +116,25 @@ ANSWER_AGENT = FunctionSchema(
     required=[],
 )
 
+HOLD = FunctionSchema(
+    name="hold",
+    description=(
+        "Put the call on hold: stop listening until the user says the wake phrase. Call it when the user says "
+        "they are done for now. Say nothing with it."
+    ),
+    properties={},
+    required=[],
+)
+
 SCHEMA = ToolsSchema(standard_tools=[LIST_AGENTS, READ_AGENT, DRAFT_PROMPT, SEND_MESSAGE, DROP_MESSAGE, ANSWER_AGENT])
 
 
-def register(llm, cfg: Config, session: Session, watch=None) -> None:
+def schema(named: bool) -> ToolsSchema:
+    """The tools the model gets. Only a service with a name can go on hold."""
+    return ToolsSchema(standard_tools=[*SCHEMA.standard_tools, HOLD]) if named else SCHEMA
+
+
+def register(llm, cfg: Config, session: Session, watch=None, attention=None) -> None:
     """Attach the tool handlers to an LLM service."""
 
     async def act(params: FunctionCallParams, action) -> None:
@@ -240,6 +256,15 @@ def register(llm, cfg: Config, session: Session, watch=None) -> None:
             session.answer(str(args.get("agent") or ""), str(args.get("choice") or ""), clean_prompt(str(args.get("message") or ""))),
         )
 
+    async def hold(params: FunctionCallParams) -> None:
+        # No words: the page plays the sound for it.
+        attention.hold("asked")
+        await params.result_callback(
+            {"done": "On hold. Say nothing."}, properties=FunctionCallResultProperties(run_llm=False)
+        )
+
+    if attention is not None and attention.enabled:
+        llm.register_function("hold", hold)
     llm.register_function("list_agents", list_agents)
     llm.register_function("read_agent", read_agent)
     llm.register_function("draft_prompt", draft_prompt)

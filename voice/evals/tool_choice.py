@@ -17,13 +17,17 @@ import sys
 from openai import AsyncOpenAI
 
 from tailherdr_voice import config, prompt, tools
+from tailherdr_voice.herdr import Agent
+from tailherdr_voice.watch import Event, event_text
 
 cfg = config.load()
 client = AsyncOpenAI(base_url=cfg.llm_base_url, api_key=cfg.llm_api_key)
 TOOLS = [
     {"type": "function", "function": {"name": s.name, "description": s.description, "parameters": {"type": "object", "properties": s.properties, "required": s.required}}}
-    for s in tools.SCHEMA.standard_tools
+    # As in a service with a name, which can also go on hold.
+    for s in tools.schema(named=True).standard_tools
 ]
+NAME = "Spark"
 AGENTS = {
     "agents": [
         {"number": 1, "name": "webshop", "kind": "claude", "status": "idle", "current": True},
@@ -51,7 +55,7 @@ def read(id_: str, name: str, status: str, output: str, note: str = "") -> list[
 
 # The call so far: the greeting turn, as the service produces it.
 START = [
-    {"role": "system", "content": prompt.SYSTEM},
+    {"role": "system", "content": prompt.system(NAME)},
     {"role": "user", "content": prompt.GREETING},
     call("c1", "list_agents"),
     result("c1", **AGENTS),
@@ -90,6 +94,21 @@ AFTER_A_PLAIN_QUESTION = [
     {"role": "assistant", "content": "On docs. The install section is rewritten. Should it also update the changelog, or leave that for the release?"},
 ]
 
+# While a message waited for its yes, another agent finished: the message is kept.
+AFTER_NEWS_WITH_A_MESSAGE_WAITING = [
+    *AFTER_A_READ_BACK,
+    {"role": "user", "content": event_text(Event("finished", Agent("docs", "w3:p1", "codex", "idle", "docs", ""), 0.0), "webshop")},
+    *read("c3", "docs", "idle", "● I rewrote the install section for the new package name and ran the link checker: no broken links."),
+    {"role": "assistant", "content": "docs finished. The install section is rewritten and the links check out. Your message for webshop is still waiting."},
+]
+# While a message waited, another agent got blocked: the message was dropped, the question is the news.
+AFTER_A_QUESTION_THAT_DROPPED_A_MESSAGE = [
+    *AFTER_A_READ_BACK,
+    {"role": "user", "content": event_text(Event("blocked", Agent("billing-api", "w2:p1", "claude", "blocked", "billing-api", ""), 0.0), "webshop")},
+    *AFTER_A_PERMISSION_QUESTION[1:3],
+    {"role": "assistant", "content": "billing-api needs you. I dropped your message for webshop. It wants to run the database migration against staging. Allow it?"},
+]
+
 NONE = "none"
 LOOK = "list_agents|read_agent|none"
 
@@ -108,7 +127,24 @@ CASES = [
     ((), "Go to the blocked one", "read_agent", "billing-api", None),
     ((), "What's number four up to", "read_agent", "tailherdr", None),
     ((), "Which agents are running", LOOK, None, None),
-    ((), "Thanks, that's all for now", NONE, None, None),
+    ((), "What's the status", "list_agents", None, None),
+    (AFTER_A_READ, "Okay, what did I miss?", "list_agents", None, None),
+    (AFTER_A_READ, "What's its status now", "read_agent|none", None, None),
+    # done for now: on hold, without a word
+    ((), "Thanks, that's all for now", "hold", None, None),
+    ((), "Okay, talk to you later", "hold", None, None),
+    ((), "Hold on, I have to go change a diaper", "hold", None, None),
+    (AFTER_A_READ, "That's it, thanks", "hold", None, None),
+    (AFTER_A_READ, "Okay, thanks", "none|hold", None, None),
+    (AFTER_A_READ, "Okay. And did it touch the cart page?", "read_agent|none", None, None),
+    (AFTER_A_READ_BACK, "Hang on, I'll get back to you", "hold|none", None, None),
+    # news while a message waited
+    (AFTER_NEWS_WITH_A_MESSAGE_WAITING, "Send it", "send_message", None, None),
+    (AFTER_NEWS_WITH_A_MESSAGE_WAITING, "Yes, send the message", "send_message", None, None),
+    (AFTER_NEWS_WITH_A_MESSAGE_WAITING, "No, drop that message", "drop_message", None, None),
+    (AFTER_NEWS_WITH_A_MESSAGE_WAITING, "What did docs change exactly?", "read_agent|none", None, None),
+    (AFTER_A_QUESTION_THAT_DROPPED_A_MESSAGE, "Yes", "answer_agent", "billing-api", lambda a: a.get("choice") == "yes" and not a.get("message")),
+    (AFTER_A_QUESTION_THAT_DROPPED_A_MESSAGE, "No", "answer_agent", "billing-api", lambda a: a.get("choice") == "no"),
     (AFTER_A_READ, "Did it run the tests?", "read_agent|none", None, None),
     (AFTER_A_READ, "Give me more detail on that", "read_agent|none", None, None),
     # something for the agent, with nobody named
@@ -144,7 +180,12 @@ CASES = [
 ]
 
 # The agent each scene leaves the call on.
-CURRENT = {id(AFTER_A_PERMISSION_QUESTION): "billing-api", id(AFTER_A_PLAIN_QUESTION): "docs"}
+CURRENT = {
+    id(AFTER_A_PERMISSION_QUESTION): "billing-api",
+    id(AFTER_A_PLAIN_QUESTION): "docs",
+    id(AFTER_NEWS_WITH_A_MESSAGE_WAITING): "docs",
+    id(AFTER_A_QUESTION_THAT_DROPPED_A_MESSAGE): "billing-api",
+}
 
 
 def same_agent(got: str | None, want: str, current: str) -> bool:
@@ -172,6 +213,8 @@ async def one(scene, said: str):
 
 async def main(tries: int) -> None:
     right = total = 0
+    # What it says while it reads an agent, and what it wrongly says next to a tool that speaks for itself.
+    fillers, reads, stray = [], 0, []
     for scene, said, want, want_agent, check in CASES:
         results = await asyncio.gather(*[one(scene, said) for _ in range(tries)])
         good = [
@@ -180,6 +223,13 @@ async def main(tries: int) -> None:
             and (check is None or check(args))
             for name, args, _ in results
         ]
+        for name, _, text in results:
+            if name == "read_agent":
+                reads += 1
+                if text:
+                    fillers.append(text)
+            elif name in ("draft_prompt", "send_message", "drop_message", "answer_agent", "hold") and text:
+                stray.append(f"{name}: {text}")
         right += sum(good)
         total += len(good)
         print(f"{sum(good)}/{len(good)}  {said!r}  -> {want}")
@@ -189,6 +239,11 @@ async def main(tries: int) -> None:
         for text in sorted({json.dumps(args) for name, args, _ in results if name in ("draft_prompt", "answer_agent")})[:3]:
             print(f"       {text[:150]}")
     print(f"TOTAL {right}/{total}")
+    print(f"read_agent with words first: {len(fillers)}/{reads}; words next to a tool that speaks for itself: {len(stray)}")
+    for text in sorted(set(fillers))[:14]:
+        print(f"       says: {text[:110]}")
+    for text in sorted(set(stray))[:6]:
+        print(f"       stray: {text[:110]}")
 
 
 if __name__ == "__main__":

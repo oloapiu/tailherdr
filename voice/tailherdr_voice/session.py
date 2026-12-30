@@ -252,7 +252,6 @@ class Session:
     def user_spoke(self) -> None:
         self._turn += 1
         self._users_turn = True
-
     def service_spoke(self) -> None:
         """The model is about to run on news from the service."""
         self._users_turn = False
@@ -261,10 +260,19 @@ class Session:
         """True while a read-back is fresh and unanswered."""
         return self._draft is not None and now - self._held_at < HOLD_QUIET_SECS
 
-    def drop(self) -> None:
-        """Forget what was waiting. Called before the service speaks up by
-        itself, so that a yes after its news cannot reach an older question."""
-        self._set(draft=None, dialog=None)
+    def before_news(self, blocked: bool) -> str:
+        """Called before the service speaks up by itself. An older question is
+        forgotten, so that a yes after the news cannot reach it. A message
+        that waits for its yes stays through news of finished work, since the
+        user may have been called away; it goes when the news is itself a
+        question, so that their answer can mean only one thing. Returns the
+        agent a message was waiting for, to tell the user what became of it."""
+        waiting_for = self._draft.agent if self._draft else ""
+        if blocked:
+            self._set(draft=None, dialog=None)
+        else:
+            self._set(dialog=None)
+        return waiting_for
 
     def drop_draft(self) -> str:
         """The user pressed Drop. Returns what to tell them."""
@@ -312,7 +320,10 @@ class Session:
             raise Refused(f"Not sent: {agent.name} is now waiting for a decision. Read it to see what it asks.")
         await herdr.send_prompt(self._cfg, agent, with_note(self._cfg.agent_note, draft.text))
         logger.info(f"Prompt sent to {agent.name} ({len(draft.text)} chars)")
-        return f"Sent to {agent.name}: {_sentence(draft.text)}" if unheard else f"Sent to {agent.name}."
+        said = f"Sent to {agent.name}: {_sentence(draft.text)}" if unheard else f"Sent to {agent.name}."
+        # A caller without a screen should know that the next move is the agent's.
+        # A command is answered at once and makes no news.
+        return said + " I'll tell you when it answers." if self._cfg.announce and not draft.text.startswith("/") else said
 
     async def answer(self, said: str, choice: str, message: str, by_user: bool = False) -> str:
         """Answer what an agent asked. Returns what to tell the user."""

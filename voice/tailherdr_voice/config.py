@@ -61,6 +61,17 @@ class Config:
     announce: bool = True
     # Empty: messages go out as spoken, with nothing in front.
     agent_note: str = DEFAULT_AGENT_NOTE
+    # What the user calls the service. With a name, the call goes on hold after
+    # `hold_after` seconds of silence and "hey <name>" wakes it. Empty: it always listens.
+    name: str = ""
+    # Other ways the speech recognizer writes the name.
+    name_also: tuple[str, ...] = ()
+    hold_after: int = 15
+    # Keep the computer from sleeping by itself while a call is open. Follows tailherdr's TAILHERDR_KEEP_AWAKE.
+    keep_awake: bool = False
+    # Also log the words that were dropped while on hold. For finding out why
+    # the name did not wake the call; it writes down whatever is said in the room.
+    log_unheard: bool = False
 
     @property
     def session_args(self) -> list[str]:
@@ -88,6 +99,11 @@ def load() -> Config:
     if len(agent_note) > MAX_NOTE_CHARS or any(ord(c) < 32 or 127 <= ord(c) < 160 for c in agent_note):
         raise ConfigError(f"{PREFIX}AGENT_NOTE must be plain text of at most {MAX_NOTE_CHARS} characters")
 
+    name = _env("NAME")
+    name_also = tuple(w.strip() for w in _env("NAME_ALSO").split(",") if w.strip())
+    if any(not w.replace(" ", "").isalpha() for w in (name, *name_also) if w):
+        raise ConfigError(f"{PREFIX}NAME and {PREFIX}NAME_ALSO must be spoken words: letters only")
+
     defaults = Config()
     return Config(
         asr_server=_env("ASR_SERVER", defaults.asr_server),
@@ -104,4 +120,9 @@ def load() -> Config:
         read_lines=_int("READ_LINES", defaults.read_lines, 10, 1000),
         announce=_env("ANNOUNCE", "1").lower() not in ("0", "off", "no", "false"),
         agent_note=agent_note,
+        name=name,
+        name_also=name_also if name else (),
+        hold_after=_int("HOLD_AFTER", defaults.hold_after, 5, 3600),
+        log_unheard=_env("LOG_UNHEARD").lower() in ("1", "on", "yes", "true"),
+        keep_awake=os.environ.get("TAILHERDR_KEEP_AWAKE", "").strip().lower() in ("1", "on", "yes", "true"),
     )

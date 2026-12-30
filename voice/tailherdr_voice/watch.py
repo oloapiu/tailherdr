@@ -37,17 +37,29 @@ class Event:
     since: float
 
 
-def event_text(event: Event) -> str:
+def event_text(event: Event, waiting_for: str = "") -> str:
+    """What the model is told. `waiting_for` names the agent a read-back message
+    was waiting for when the news came: the user is told what became of it."""
     name = event.agent.name
     if event.kind == "blocked":
+        dropped = (
+            f" Before the question, say: I dropped your message for {waiting_for}." if waiting_for else ""
+        )
         return (
             f"{EVENT} The agent {name} has stopped and is waiting for the user's decision. The user has not asked "
-            f"anything. Call read_agent with agent {name!r} without saying anything first, then tell the user what it asks. Start with: {name} needs you."
+            f"anything. Call read_agent with agent {name!r} without saying anything first, then tell the user what it asks. "
+            f"Start with: {name} needs you.{dropped}"
         )
+    kept = (
+        f" The user's message for {waiting_for} was read back before and still waits for their yes or no."
+        f" End with: Your message for {waiting_for} is still waiting."
+        if waiting_for
+        else ""
+    )
     return (
         f"{EVENT} The agent {name} has just finished its task. The user has not asked anything. "
         f"Call read_agent with agent {name!r} without saying anything first, then tell the user in one or two sentences what it did, and what it asks "
-        f"the user if its message ends with a question. Start with: {name} finished."
+        f"the user if its message ends with a question. Start with: {name} finished.{kept}"
     )
 
 
@@ -118,6 +130,10 @@ class Activity:
         self._run_started = None
         self.touch()
 
-    def quiet(self, now: float) -> bool:
+    def idle_secs(self, now: float) -> float:
+        """How long nobody has spoken and nothing was on its way; zero while something is."""
         running = self._run_started is not None and now - self._run_started < RUN_LIMIT_SECS
-        return not (self.user_speaking or self.bot_speaking or running) and now - self._last >= QUIET_SECS
+        return 0.0 if self.user_speaking or self.bot_speaking or running else max(0.0, now - self._last)
+
+    def quiet(self, now: float) -> bool:
+        return self.idle_secs(now) >= QUIET_SECS

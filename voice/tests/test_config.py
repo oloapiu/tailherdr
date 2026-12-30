@@ -8,7 +8,7 @@ def clean_env(monkeypatch):
     import os
 
     for key in list(os.environ):
-        if key.startswith(config.PREFIX) or key in ("TAILHERDR_SESSION", "TAILHERDR_HERDR_BIN"):
+        if key.startswith(config.PREFIX) or key in ("TAILHERDR_SESSION", "TAILHERDR_HERDR_BIN", "TAILHERDR_KEEP_AWAKE"):
             monkeypatch.delenv(key)
     monkeypatch.setenv(config.PREFIX + "HERDR", "/bin/true")
     monkeypatch.setenv(config.PREFIX + "LLM_MODEL", "some-model")
@@ -59,3 +59,24 @@ def test_herdr_settings_follow_tailherdr(monkeypatch):
     assert cfg.herdr_session == "work" and cfg.herdr_bin == "/bin/echo"
     monkeypatch.setenv(config.PREFIX + "SESSION", "voice")
     assert config.load().herdr_session == "voice"
+
+
+def test_a_name_makes_the_call_able_to_hold(monkeypatch):
+    cfg = config.load()
+    assert cfg.name == "" and cfg.hold_after == 15 and not cfg.keep_awake
+    monkeypatch.setenv(config.PREFIX + "NAME", "Spark")
+    monkeypatch.setenv(config.PREFIX + "HOLD_AFTER", "30")
+    monkeypatch.setenv("TAILHERDR_KEEP_AWAKE", "1")
+    cfg = config.load()
+    assert cfg.name == "Spark" and cfg.hold_after == 30 and cfg.keep_awake and cfg.name_also == ()
+    monkeypatch.setenv(config.PREFIX + "NAME_ALSO", "bark, sparc")
+    assert config.load().name_also == ("bark", "sparc")
+    monkeypatch.delenv(config.PREFIX + "NAME_ALSO")
+    for bad in ("Sp4rk", "hey, you"):
+        monkeypatch.setenv(config.PREFIX + "NAME", bad)
+        with pytest.raises(config.ConfigError, match="NAME"):
+            config.load()
+    monkeypatch.setenv(config.PREFIX + "NAME", "Spark")
+    monkeypatch.setenv(config.PREFIX + "HOLD_AFTER", "2")
+    with pytest.raises(config.ConfigError, match="HOLD_AFTER"):
+        config.load()

@@ -11,6 +11,7 @@ const pty = require('node-pty');
 const { WebSocketServer } = require('ws');
 const { loadConfig } = require('./lib/config');
 const { createGuard } = require('./lib/guard');
+const { createKeeper } = require('./lib/awake');
 
 let cfg;
 try {
@@ -567,12 +568,36 @@ setInterval(() => {
   }
 }, 30000).unref();
 
+// ---------------------------------------------------------------- keep awake
+
+// Optional. While an agent is working, and for a little while after, the
+// computer is kept from going to sleep by itself (see lib/awake.js).
+const KEEP_AWAKE_CHECK_MS = 20000;
+const KEEP_AWAKE_AFTER_MS = 2 * 60 * 1000;
+const keeper = createKeeper({ log });
+if (cfg.keepAwake) {
+  let lastWorking = 0;
+  const check = async () => {
+    try {
+      const state = await getState();
+      if (state.panes.some((p) => p.status === 'working')) lastWorking = Date.now();
+    } catch {}
+    const before = keeper.held;
+    if (Date.now() - lastWorking < KEEP_AWAKE_AFTER_MS) keeper.hold();
+    else keeper.release();
+    if (keeper.held !== before) log(keeper.held ? 'keeping the computer awake: an agent is working' : 'no longer keeping the computer awake');
+  };
+  setInterval(check, KEEP_AWAKE_CHECK_MS).unref();
+  check();
+}
+
 // ---------------------------------------------------------------- start
 
 sweepUploads();
 setInterval(sweepUploads, 6 * 60 * 60 * 1000).unref();
 
 function shutdown() {
+  keeper.release();
   for (const client of clients) client.ws.close(1001, 'Server restarting');
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();

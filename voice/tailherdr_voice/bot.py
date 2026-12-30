@@ -7,6 +7,7 @@ blueprint, which drives the same speech services with stock Pipecat classes.
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
 
 from loguru import logger
@@ -18,11 +19,13 @@ from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     Frame,
+    InterimTranscriptionFrame,
     InterruptionFrame,
     LLMContextFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMRunFrame,
+    TranscriptionFrame,
     TTSSpeakFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
@@ -37,7 +40,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 from pipecat.runner.types import RunnerArguments, SmallWebRTCRunnerArguments
 from pipecat.services.nvidia.llm import NvidiaLLMService, NvidiaLLMSettings
-from pipecat.services.nvidia.stt import NvidiaSTTService, NvidiaSTTSettings
+from pipecat.services.nvidia.stt import AudioChunkIterator, NvidiaSTTService, NvidiaSTTSettings
 from pipecat.services.nvidia.tts import NvidiaTTSService, NvidiaTTSSettings
 from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
@@ -48,6 +51,8 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 from . import config, herdr, prompt, tools
+from .attention import Attention
+from .awake import keep_awake
 from .session import Refused, Session
 from .speech import speakable
 from .watch import POLL_SECS, Activity, Watch, event_text, is_event, picked_text
@@ -60,9 +65,90 @@ AUDIO_OUT_RATE = 22050
 # How long a silence ends the user's turn when the turn model is unsure.
 TURN_FALLBACK_SECS = 1.0
 
+# A turn that nothing else ended is over after this much silence. That is the
+# usual case for a short sentence that woke the call: its words arrive when
+# the speaker has already stopped, so the turn model never sees them end.
+# Pipecat's default of 5 seconds made "hey spark, send it" slow to answer.
+TURN_LAST_RESORT_SECS = 1.2
+
+
+# How often the call looks whether it has been silent long enough to go on hold.
+ATTENTION_TICK_SECS = 0.5
+
+# The streaming recognizer loses the start of a sentence that follows earlier
+# speech and a long silence in the same stream: "hey spark, send it" came out
+# as "send it" or "bark send it" about half the time, while the same audio at
+# the start of a stream was heard right every time. So once the recognizer has
+# been quiet for this long after hearing something, it gets a new stream.
+FRESH_STREAM_AFTER_SECS = 3.0
+
+_STT_MODULE = "pipecat.services.nvidia.stt"
+
 
 async def _speakable(text: str, _text_type: object) -> str:
     return speakable(text)
+
+
+def _log_only_what_is_heard() -> None:
+    """The speech service logs every sentence it recognizes, also what is said
+    in the room while the call is on hold. Those lines are left out; the words
+    that are passed on are logged by `HeardSTT`."""
+
+    def keep(record) -> bool:
+        return not (record["name"] == _STT_MODULE and "Transcription: [" in record["message"])
+
+    logger.remove()
+    logger.add(sys.stderr, level="TRACE" if {"-v", "--verbose"} & set(sys.argv) else "DEBUG", filter=keep)
+
+
+class HeardSTT(NvidiaSTTService):
+    """The speech service, passing on only what the call is listening to.
+
+    Recognized words that `Attention` drops never leave this processor, so
+    they reach neither the model nor the page's captions.
+    """
+
+    def __init__(self, attention: Attention, log_unheard: bool = False, **kwargs):
+        super().__init__(**kwargs)
+        self._attention = attention
+        self._log_unheard = log_unheard
+        # When the recognizer last produced words in its current stream; None in a stream that has heard nothing yet.
+        self._words_at: float | None = None
+
+    async def fresh_stream_when_quiet(self) -> None:
+        """Start a new recognizer stream once the current one has heard something and then gone quiet."""
+        while True:
+            await asyncio.sleep(ATTENTION_TICK_SECS)
+            quiet = self._words_at is not None and time.monotonic() - self._words_at >= FRESH_STREAM_AFTER_SECS
+            if quiet and not self._user_speaking:  # never in the middle of a sentence
+                self._words_at = None
+                await self._fresh_stream()
+
+    async def _fresh_stream(self) -> None:
+        """End the recognizer's stream and start another. Audio goes to the new
+        one from this moment, so nothing is lost. The old stream ends by itself
+        when it reads the end of its queue. (Pipecat's own reconnect leaves the
+        old stream reading from the same queue as the new one.)"""
+        old = self._audio_iterator
+        if old is None or old.closed:
+            return
+        self._audio_iterator = AudioChunkIterator(self.get_event_loop())
+        await old.close()
+        self._thread_task = self.create_task(self._thread_task_handler())
+        logger.debug("Recognizer: fresh stream")
+
+    async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM):
+        if isinstance(frame, (TranscriptionFrame, InterimTranscriptionFrame)):
+            self._words_at = time.monotonic()
+            text = self._attention.heard(frame.text)
+            if text is None:
+                if self._log_unheard and isinstance(frame, TranscriptionFrame):
+                    logger.debug(f"Not heard: [{frame.text}]")
+                return
+            frame.text = text
+            if isinstance(frame, TranscriptionFrame):
+                logger.debug(f"Heard: [{text}]")
+        await super().push_frame(frame, direction)
 
 
 class TurnGate(FrameProcessor):
@@ -126,6 +212,8 @@ async def bot(runner_args: RunnerArguments) -> None:
     if not isinstance(runner_args, SmallWebRTCRunnerArguments):
         raise TypeError(f"Unsupported transport: {type(runner_args).__name__}")
     cfg = config.load()
+    _log_only_what_is_heard()
+    attention = Attention(cfg.name, cfg.hold_after, cfg.name_also)
 
     transport = SmallWebRTCTransport(
         params=TransportParams(
@@ -138,7 +226,9 @@ async def bot(runner_args: RunnerArguments) -> None:
         webrtc_connection=runner_args.webrtc_connection,
     )
 
-    stt = NvidiaSTTService(
+    stt = HeardSTT(
+        attention,
+        log_unheard=cfg.log_unheard,
         api_key=cfg.llm_api_key,
         server=cfg.asr_server,
         use_ssl=False,
@@ -161,10 +251,10 @@ async def bot(runner_args: RunnerArguments) -> None:
         text_transforms=[("*", _speakable)],
     )
 
-    context = LLMContext([{"role": "system", "content": prompt.SYSTEM}], tools=tools.SCHEMA)
+    context = LLMContext([{"role": "system", "content": prompt.system(cfg.name)}], tools=tools.schema(attention.enabled))
     session = Session(cfg)
     watch, activity = Watch(), Activity()
-    tools.register(llm, cfg, session, watch)
+    tools.register(llm, cfg, session, watch, attention)
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(
@@ -174,6 +264,7 @@ async def bot(runner_args: RunnerArguments) -> None:
             # A turn without recognized words is left alone: the model has
             # nothing to answer, and asked anyway it makes something up.
             empty_user_turn=None,
+            user_turn_stop_timeout=TURN_LAST_RESORT_SECS,
             user_turn_strategies=UserTurnStrategies(
                 # Only recognized words start a turn. With voice activity as
                 # the trigger, a cough or the service's own voice from the
@@ -209,7 +300,9 @@ async def bot(runner_args: RunnerArguments) -> None:
             audio_out_sample_rate=AUDIO_OUT_RATE,
             enable_metrics=True,
         ),
-        idle_timeout_secs=runner_args.pipeline_idle_timeout_secs,
+        # A call that can go on hold is meant to stay open through long silences.
+        # A phone that is gone is still noticed: its page stops pinging.
+        idle_timeout_secs=None if attention.enabled else runner_args.pipeline_idle_timeout_secs,
     )
 
     # The greeting starts once both the pipeline and the page are ready.
@@ -224,6 +317,16 @@ async def bot(runner_args: RunnerArguments) -> None:
         await task.queue_frames([LLMRunFrame()])
         if cfg.announce:
             ready["watcher"] = asyncio.create_task(watch_agents())
+        if attention.enabled:
+            ready["holder"] = asyncio.create_task(hold_when_silent())
+        ready["refresher"] = asyncio.create_task(stt.fresh_stream_when_quiet())
+
+    async def hold_when_silent() -> None:
+        """Go on hold once nobody has spoken and nothing was on its way for long enough."""
+        while True:
+            await asyncio.sleep(ATTENTION_TICK_SECS)
+            if attention.awake and activity.idle_secs(time.monotonic()) >= attention.hold_after:
+                attention.hold("silence")
 
     async def watch_agents() -> None:
         """Say, unasked, when an agent finishes or needs a decision."""
@@ -243,33 +346,51 @@ async def bot(runner_args: RunnerArguments) -> None:
             if event is None:
                 continue
             logger.info(f"Announcing: {event.agent.name} {event.kind}")
-            # A yes after this news must not reach an older question.
-            session.drop()
-            context.add_message({"role": "user", "content": event_text(event)})
+            waiting_for = session.before_news(blocked=event.kind == "blocked")
+            # The user can answer the news without saying the name first.
+            attention.wake("news")
+            context.add_message({"role": "user", "content": event_text(event, waiting_for)})
             activity.run_started()
             await task.queue_frames([LLMRunFrame()])
 
     # The page's call bar: it is told what is waiting on the user, and its
     # buttons come back as client messages.
     async def show_screen() -> None:
-        await task.rtvi.send_server_message({"kind": "screen", **session.screen()})
+        listening = {"awake": attention.awake, "wake_phrase": attention.phrase} if attention.enabled else {}
+        await task.rtvi.send_server_message({"kind": "screen", **session.screen(), **listening})
 
     def screen_changed() -> None:
         if ready["client"]:
             ready["tasks"].add(shown := asyncio.create_task(show_screen()))
             shown.add_done_callback(ready["tasks"].discard)
 
+    def attention_changed() -> None:
+        # The silence that counts toward the next hold starts now.
+        if attention.awake:
+            activity.touch()
+        screen_changed()
+
     session.on_change = screen_changed
+    attention.on_change = attention_changed
 
     @task.rtvi.event_handler("on_client_message")
     async def on_client_message(rtvi, message):
         """The call bar: a button that sends or drops the waiting message or
-        answers an agent, the auto-send switch, or the agent the user turned to."""
+        answers an agent, the auto-send switch, a tap that wakes the call or
+        puts it on hold, or the agent the user turned to."""
         data = message.data if isinstance(message.data, dict) else {}
         try:
             if message.type == "auto_send":
                 session.set_auto_send(data.get("on") is True)
                 logger.info(f"Auto-send {'on' if session.auto_send else 'off'}")
+                await rtvi.send_server_response(message, {})
+                return
+            if message.type == "attention":
+                # A tap on the call bar: listen, or stop listening.
+                if data.get("awake") is True:
+                    attention.wake("tap")
+                else:
+                    attention.hold("tap")
                 await rtvi.send_server_response(message, {})
                 return
             if message.type == "focus":
@@ -318,15 +439,18 @@ async def bot(runner_args: RunnerArguments) -> None:
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(_transport, _client):
         logger.info("Call ended")
-        if ready.get("watcher"):
-            ready["watcher"].cancel()
+        for name in ("watcher", "holder", "refresher"):
+            if ready.get(name):
+                ready[name].cancel()
         await task.cancel()
 
     logger.info(f"Call started (model={cfg.llm_model}, session={cfg.herdr_session or 'default'})")
     runner = WorkerRunner(handle_sigint=runner_args.handle_sigint)
     await runner.add_workers(task)
     try:
-        await runner.run()
+        with keep_awake(cfg.keep_awake):
+            await runner.run()
     finally:
-        if ready.get("watcher"):
-            ready["watcher"].cancel()
+        for name in ("watcher", "holder", "refresher"):
+            if ready.get(name):
+                ready[name].cancel()

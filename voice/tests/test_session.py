@@ -140,7 +140,7 @@ def test_a_draft_is_sent_only_after_the_user_has_spoken(world):
     assert "has not answered" in refused(s.send())  # same model run as the draft
     assert world["sent"] == []
     s.user_spoke()
-    assert run(s.send()) == "Sent to webshop."
+    assert run(s.send()) == "Sent to webshop. I'll tell you when it answers."
     assert world["sent"] == [("prompt", "w1:p1", "Add a coupon field")]
     assert "No message is waiting" in refused(s.send())  # sent once
 
@@ -164,13 +164,40 @@ def test_a_draft_is_not_sent_to_an_agent_that_became_blocked_or_left(world):
     assert world["sent"] == []
 
 
-def test_news_from_the_service_drops_what_was_waiting(world):
+def test_news_that_asks_something_drops_the_message_that_was_waiting(world):
     s = new()
     s.hold_draft(DRAFT)
     assert s.waiting(session.time.monotonic())
-    s.drop()
+    assert s.before_news(blocked=True) == DRAFT.agent
     s.user_spoke()
     assert "No message is waiting" in refused(s.send())
+
+
+def test_a_waiting_message_survives_news_of_finished_work(world):
+    s = new()
+    read_blocked(s)
+    s.hold_draft(DRAFT)
+    assert s.before_news(blocked=False) == DRAFT.agent
+    # The older question is gone, the message is not.
+    assert s.screen()["question"] is None and s.screen()["draft"]["text"] == DRAFT.text
+    s.user_spoke()
+    assert run(s.send()).startswith(f"Sent to {DRAFT.agent}.")
+    assert s.before_news(blocked=False) == ""
+
+
+def test_sent_says_whose_move_it_is(world):
+    s = new()
+    s.hold_draft(DRAFT)
+    s.user_spoke()
+    assert run(s.send()) == f"Sent to {DRAFT.agent}. I'll tell you when it answers."
+    # A command makes no news, and neither does a service that does not announce.
+    s.hold_draft(Draft(DRAFT.agent, DRAFT.pane_id, "/compact"))
+    s.user_spoke()
+    assert run(s.send()) == f"Sent to {DRAFT.agent}."
+    quiet = Session(Config(announce=False))
+    quiet.hold_draft(DRAFT)
+    quiet.user_spoke()
+    assert run(quiet.send()) == f"Sent to {DRAFT.agent}."
 
 
 # --- answering a blocked agent
@@ -265,7 +292,7 @@ def test_the_screen_shows_what_is_waiting_and_buttons_need_no_later_turn(world):
     s.hold_draft(DRAFT)
     assert seen[-1]["draft"] == {"agent": "webshop", "pane_id": "w1:p1", "text": "Add a coupon field"}
     assert seen[-1]["focus"] == {"agent": "webshop", "pane_id": "w1:p1", "number": None}
-    assert run(s.send(by_user=True)) == "Sent to webshop."  # same turn: the user pressed Send
+    assert run(s.send(by_user=True)) == "Sent to webshop. I'll tell you when it answers."  # same turn: the user pressed Send
     assert seen[-1]["draft"] is None
 
     s.was_read(BILLING, DIALOG)
@@ -327,7 +354,7 @@ def test_auto_send_sends_the_draft_unheard_and_says_what_went_out(world):
     s.set_auto_send(True)
     assert s.sends_at_once and s.screen()["auto_send"] is True
     s.hold_draft(DRAFT)
-    assert run(s.send(unheard=True)) == "Sent to webshop: Add a coupon field."
+    assert run(s.send(unheard=True)) == "Sent to webshop: Add a coupon field. I'll tell you when it answers."
     assert world["sent"] == [("prompt", "w1:p1", f"[{NOTE}] Add a coupon field")]
     # News from the service never sends anything, auto-send or not.
     s.service_spoke()

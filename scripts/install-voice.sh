@@ -49,6 +49,10 @@ TAILHERDR_VOICE_ASR_SERVER=localhost:50052
 TAILHERDR_VOICE_TTS_SERVER=localhost:50051
 TAILHERDR_VOICE_TTS_VOICE=John
 
+# A name, such as Spark, makes the call an open line: it goes on hold after a
+# silence and wakes when you say "hey" and the name. Empty: it always listens.
+TAILHERDR_VOICE_NAME=
+
 TAILHERDR_VOICE_HERDR=$(command -v herdr)
 SETTINGS
   )

@@ -89,3 +89,21 @@ def test_an_event_is_marked_as_the_services_own():
     event = {"role": "user", "content": event_text(Event("finished", agent("idle"), 0.0))}
     assert is_event(event) and "notes finished." in event["content"]
     assert not is_event({"role": "user", "content": "wait what"})
+
+
+def test_idle_time_counts_only_while_nothing_is_going_on():
+    activity = Activity()
+    activity._last = 100.0
+    assert activity.idle_secs(112.0) == 12.0
+    activity.user_speaking = True
+    assert activity.idle_secs(112.0) == 0.0
+    activity.user_speaking = False
+    activity.bot_speaking = True
+    assert activity.idle_secs(112.0) == 0.0
+
+
+def test_news_says_what_became_of_a_waiting_message():
+    agent = Agent("notes", "w1:p1", "claude", "idle", "notes", "")
+    assert "still waiting" not in event_text(Event("finished", agent, 0.0))
+    assert "Your message for webshop is still waiting." in event_text(Event("finished", agent, 0.0), "webshop")
+    assert "I dropped your message for webshop." in event_text(Event("blocked", agent, 0.0), "webshop")
