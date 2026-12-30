@@ -315,7 +315,10 @@ class Session:
         the draft was not read back, so the outcome says what went out."""
         draft = self._draft
         if draft is None:
-            raise Refused("No message is waiting to be sent. Use draft_prompt first; it is read back to the user.")
+            raise Refused(
+                "No message is waiting to be sent: the last one was already sent or dropped. If the user only said yes or okay, "
+                "tell them in a few words that nothing was waiting. For a new message use draft_prompt first; it is read back to the user."
+            )
         if self._draft_turn == self._turn and not (by_user or unheard):
             raise Refused("The user has not answered the read-back yet. Say nothing more and wait for their answer.")
         self._set(draft=None)

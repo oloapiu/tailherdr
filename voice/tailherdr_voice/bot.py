@@ -56,7 +56,7 @@ from .memory import Memory
 from .awake import keep_awake
 from .session import Refused, Session
 from .speech import speakable
-from .watch import POLL_SECS, Activity, Watch, event_text, is_event, picked_text
+from .watch import POLL_SECS, Activity, Watch, event_text, is_event, picked_text, pressed_text
 
 # The speech recognizer takes 16 kHz. Magpie accepts output rates up to 22050;
 # Pipecat's default of 24000 is rejected.
@@ -428,6 +428,9 @@ async def bot(runner_args: RunnerArguments) -> None:
             return
         logger.info(f"Button {message.type}: {said}")
         await rtvi.send_server_response(message, {"said": said})
+        # The model is told too: without this it takes a later "yes" as the
+        # answer to a read-back that the button has already answered.
+        context.add_message({"role": "user", "content": pressed_text(message.type)})
         # A press answers what was being read out, so that stops. The outcome
         # is spoken, which also puts it in the conversation for the model.
         await task.queue_frames([InterruptionFrame(), TTSSpeakFrame(said)])

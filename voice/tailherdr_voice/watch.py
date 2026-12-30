@@ -67,6 +67,16 @@ def picked_text(name: str) -> str:
     return f"{EVENT} The user picked the agent {name} on their screen. It is the current agent now. Say nothing about this."
 
 
+def pressed_text(button: str) -> str:
+    """A button on the page did what a tool would have done."""
+    done = {
+        "send": "pressed Send on their screen. The waiting message has been sent",
+        "drop": "pressed Drop on their screen. The waiting message is dropped",
+        "answer": "answered the agent's question with a button on their screen",
+    }[button]
+    return f"{EVENT} The user {done}. Nothing waits for an answer now, so call no tool for it. Say nothing about this."
+
+
 def is_event(message) -> bool:
     return isinstance(message, dict) and isinstance(message.get("content"), str) and message["content"].startswith(EVENT)
 

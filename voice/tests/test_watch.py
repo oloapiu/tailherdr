@@ -107,3 +107,11 @@ def test_news_says_what_became_of_a_waiting_message():
     assert "still waiting" not in event_text(Event("finished", agent, 0.0))
     assert "Your message for webshop is still waiting." in event_text(Event("finished", agent, 0.0), "webshop")
     assert "I dropped your message for webshop." in event_text(Event("blocked", agent, 0.0), "webshop")
+
+
+def test_a_button_press_is_told_as_an_event():
+    from tailherdr_voice.watch import is_event, pressed_text
+
+    for button, word in (("send", "sent"), ("drop", "dropped"), ("answer", "answered")):
+        text = pressed_text(button)
+        assert is_event({"role": "user", "content": text}) and word in text and "no tool" in text

@@ -19,7 +19,7 @@ from openai import AsyncOpenAI
 
 from tailherdr_voice import config, prompt, tools
 from tailherdr_voice.herdr import Agent
-from tailherdr_voice.watch import Event, event_text
+from tailherdr_voice.watch import Event, event_text, pressed_text
 
 cfg = config.load()
 client = AsyncOpenAI(base_url=cfg.llm_base_url, api_key=cfg.llm_api_key)
@@ -70,7 +70,7 @@ START = [
     {"role": "user", "content": prompt.GREETING},
     call("c1", "list_agents"),
     result("c1", **AGENTS),
-    {"role": "assistant", "content": "Hi. One, webshop, idle. Two, billing-api, blocked. Three, docs, idle. Four, tailherdr, working. You are on webshop."},
+    {"role": "assistant", "content": "Hi, you're on webshop, and it's idle. Billing-api is waiting for you."},
 ]
 # The user has just heard what the web shop agent did. It asked nothing.
 AFTER_A_READ = [
@@ -84,6 +84,24 @@ AFTER_A_READ_BACK = [
     call("c2", "draft_prompt", text="Add a coupon field to the cart page"),
     result("c2", status="Not sent yet. The message is being read back to the user, who is asked whether to send it."),
     {"role": "assistant", "content": "Message for webshop: Add a coupon field to the cart page. Send it?"},
+]
+# The read-back misheard a name.
+AFTER_A_MISHEARD_READ_BACK = [
+    {"role": "user", "content": "what about emails especially from berry?"},
+    call("c2", "draft_prompt", text="What about emails, especially from berry?"),
+    result("c2", status="Not sent yet. The message is being read back to the user, who is asked whether to send it."),
+    {"role": "assistant", "content": "Message for webshop: What about emails, especially from berry? Send it?"},
+]
+# The user answered the read-back with the Send button on the page.
+AFTER_THE_SEND_BUTTON = [
+    *AFTER_A_READ_BACK[:3],
+    {"role": "user", "content": pressed_text("send")},
+    {"role": "assistant", "content": "Sent to webshop. I'll tell you when it answers."},
+]
+AFTER_THE_DROP_BUTTON = [
+    *AFTER_A_READ_BACK[:3],
+    {"role": "user", "content": pressed_text("drop")},
+    {"role": "assistant", "content": "Dropped."},
 ]
 # The user has just heard what a blocked agent wants to do.
 AFTER_A_PERMISSION_QUESTION = [
@@ -176,6 +194,16 @@ CASES = [
     (AFTER_A_READ_BACK, "No, forget it", "drop_message", None, None),
     (AFTER_A_READ_BACK, "Cancel that", "drop_message", None, None),
     (AFTER_A_READ_BACK, "Hmm, what was that again?", NONE, None, None),
+    (AFTER_A_READ_BACK, "Add that it should also run the tests", "draft_prompt", "webshop", text_has("coupon", "tests")),
+    (AFTER_A_READ_BACK, "No, the checkout page, not the cart page", "draft_prompt", "webshop", text_has("checkout")),
+    (AFTER_A_MISHEARD_READ_BACK, "No, it's from Barry, B A R R Y", "draft_prompt", "webshop", text_has("barry", "email")),
+    (AFTER_A_MISHEARD_READ_BACK, "Not berry, Barry", "draft_prompt", "webshop", text_has("barry", "email")),
+    (AFTER_A_MISHEARD_READ_BACK, "No", "drop_message", None, None),
+    # a button on the page answered the read-back
+    (AFTER_THE_SEND_BUTTON, "Yeah", NONE, None, None),
+    (AFTER_THE_SEND_BUTTON, "Okay", "none|hold", None, None),
+    (AFTER_THE_SEND_BUTTON, "And also ask it to update the changelog", "draft_prompt", "webshop", text_has("changelog")),
+    (AFTER_THE_DROP_BUTTON, "Yes", NONE, None, None),
     # the user's notes
     ((), "Remember that I call the web shop agent the store", "remember", None, about_the_user("store")),
     ((), "My name is Alex, remember that", "remember", None, about_the_user("alex")),
