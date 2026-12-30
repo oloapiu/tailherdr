@@ -95,6 +95,17 @@
   <pre id="copy-text" tabindex="0"></pre>
 </section>
 
+<section id="files" role="dialog" aria-modal="true" aria-labelledby="files-title" hidden>
+  <header>
+    <button id="files-back" type="button" hidden>Back</button>
+    <h1 id="files-title">Files</h1>
+    <a id="files-download" hidden>Download</a>
+    <button id="files-done" type="button">Done</button>
+  </header>
+  <div id="files-list"></div>
+  <div id="files-view" hidden></div>
+</section>
+
 <div id="lvh" aria-hidden="true"></div>
 <div id="toast" role="status" hidden></div>
 <input id="file" type="file" accept="image/*" multiple hidden>
@@ -102,6 +113,7 @@
 
 <script src="vendor/xterm.js"></script>
 <script src="vendor/addon-fit.js"></script>
+<script src="markdown.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

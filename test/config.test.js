@@ -16,3 +16,18 @@ test('a voice address that is not a plain origin is refused', () => {
     assert.throws(() => loadConfig({ ...base, TAILHERDR_VOICE_URL: bad }), /TAILHERDR_VOICE_URL/, bad);
   }
 });
+
+test('the files and assistant folders are off unless set, and must be folders of their own', () => {
+  const os = require('node:os');
+  const path = require('node:path');
+  const cfg = loadConfig(base);
+  assert.strictEqual(cfg.filesDir, '');
+  assert.strictEqual(cfg.assistantDir, '');
+  const set = loadConfig({ ...base, TAILHERDR_FILES_DIR: '~/shared/', TAILHERDR_ASSISTANT_DIR: '/srv/assistant', TAILHERDR_ASSISTANT_ARGS: ' --permission-mode  auto ' });
+  assert.strictEqual(set.filesDir, path.join(os.homedir(), 'shared'));
+  assert.strictEqual(set.assistantDir, '/srv/assistant');
+  assert.deepStrictEqual(set.assistantArgs, ['--permission-mode', 'auto']);
+  for (const bad of ['files', './files', '/', '~', '~/', os.homedir()]) {
+    assert.throws(() => loadConfig({ ...base, TAILHERDR_FILES_DIR: bad }), /TAILHERDR_FILES_DIR/, bad);
+  }
+});

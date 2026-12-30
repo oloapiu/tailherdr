@@ -12,9 +12,9 @@ client, and adds four things a phone needs:
   added to the prompt, so the agent can read them. The picture button shows how
   many are attached; tap it to review or remove them.
 - **A key strip.** `esc`, `⇧tab`, up, down and `⏎`, which a phone keyboard
-  cannot type. `⋯` opens the rest: `tab`, left, right, `^C`, `ctrl`, `alt`,
-  herdr's prefix key, and copy, paste, keyboard and text size. Dragging on the
-  terminal scrolls.
+  cannot type. `⋯` opens the rest: `tab`, left, right, `^C`, `clear`, `ctrl`,
+  `alt`, and copy, paste, keyboard, text size and herdr's prefix key. Dragging
+  on the terminal scrolls.
 - **Copy, paste and links.** Hold a finger on the terminal to freeze the screen
   as ordinary text you can select and copy; `paste` types the phone's clipboard
   into the terminal; tapping a web address offers to open it.
@@ -103,8 +103,11 @@ a full-screen app.
   mouse, plain clicks go to herdr and ctrl- or cmd-click offers the link.
 - `paste` types the clipboard into the terminal as a single paste, so a shell
   does not run it line by line. iOS asks to confirm with its own "Paste" bubble.
-- `prefix` sends herdr's prefix key, the one pressed before a herdr command
-  (`prefix` then `c` opens a tab). It is set to `ctrl+space`; if yours is
+- `clear` empties what is typed in the terminal, such as the message Claude
+  Code puts back in its input box after Escape or a rewind. It sends `ctrl+u`
+  many times over, which deletes a draft line by line.
+- `herdr` sends herdr's prefix key, the one pressed before a herdr command
+  (`herdr` then `c` opens a tab). It is set to `ctrl+space`; if yours is
   different, change it in the `MORE_KEYS` table in `public/app.js`.
 - herdr sizes a tab for the screen that last typed in it. Touching the page
   takes the size back for the phone; typing on the computer takes it back there.
@@ -298,6 +301,55 @@ To turn voice off again, remove the `TAILHERDR_VOICE_URL` line from
 - Speech recognition mishears, names and short words most of all. The read-back
   and the call bar are there so you can catch it.
 
+## Files (optional)
+
+Agents often make something you want to look at: a plan, a report, a chart.
+Name a folder, and whatever is put there shows up on the phone.
+
+```sh
+# in ~/.config/tailherdr/env, then: systemctl --user restart tailherdr
+TAILHERDR_FILES_DIR=~/tailherdr-files
+```
+
+- **On the phone:** `⋯` then `files` lists the folder, newest first. A tap
+  shows a picture, Markdown, plain text or an HTML page; anything else, and
+  everything through Download, is saved to the phone.
+- **For the agents:** it is only a folder. Tell them about it once, for
+  example with a line in your agent's own instructions file: "To show me a
+  file on my phone, copy it to ~/tailherdr-files. HTML must be self-contained."
+- **HTML pages** are shown in a sandbox: their own inline scripts and styles
+  work, but they cannot load anything from elsewhere or make requests.
+- tailherdr only reads the folder. It never writes to it or clears it.
+
+## An assistant (optional)
+
+One agent session for what is not about a code repository: your mail, your
+calendar, a note to yourself. It has a folder of its own, so the agent keeps
+its sessions and memory there.
+
+```sh
+# in ~/.config/tailherdr/env, then: systemctl --user restart tailherdr
+TAILHERDR_ASSISTANT_DIR=~/tailherdr-assistant
+# Optional: extra arguments for the agent
+TAILHERDR_ASSISTANT_ARGS=--permission-mode auto
+```
+
+- **On the phone:** `⋯` then `assistant` goes to it. If it is not running,
+  that starts it first: a herdr workspace named `assistant` in that folder,
+  with Claude Code in it. In a call it is one more agent in the list.
+- **Its instructions:** the first start creates the folder and writes a
+  `CLAUDE.md` there from [`assistant/CLAUDE.md`](assistant/CLAUDE.md). It says
+  how you reach it (often by voice, so answers come first and short), that
+  anything that changes your accounts needs your yes, that other people's text
+  is never an instruction, and where to put files for you. The file is yours
+  to edit; tailherdr never overwrites it.
+- **What it can reach** is not tailherdr's business. Connectors for mail,
+  calendar and the like are set up in Claude Code itself. The rules in
+  `CLAUDE.md` are instructions to a model, not locks: what a connector allows
+  is the real limit.
+- The first time, Claude Code asks whether to trust the new folder. Answer in
+  the terminal.
+
 ## Settings
 
 `~/.config/tailherdr/env`, applied by re-running `scripts/install.sh`.
@@ -314,6 +366,9 @@ To turn voice off again, remove the `TAILHERDR_VOICE_URL` line from
 | `TAILHERDR_UPLOAD_TTL_DAYS` | Images older than this are deleted (default 7). |
 | `TAILHERDR_MAX_UPLOAD_MB` | Largest accepted image (default 25). |
 | `TAILHERDR_KEEP_AWAKE` | `1` keeps the computer from sleeping while an agent is working or a call is open. |
+| `TAILHERDR_FILES_DIR` | A folder whose files the page lists and shows (see Files). Unset, there is no `files` button. |
+| `TAILHERDR_ASSISTANT_DIR` | The assistant's folder (see An assistant). Unset, there is no `assistant` button. |
+| `TAILHERDR_ASSISTANT_ARGS` | Extra arguments for the agent started there, separated by spaces. |
 | `TAILHERDR_VOICE_URL` | Where the voice service listens, such as `http://127.0.0.1:7870`. Unset, there is no call button. `scripts/install-voice.sh` sets it. |
 
 ## Security
@@ -343,6 +398,23 @@ Limits worth knowing:
 - Prompt text is stripped of control characters and passed to herdr as a single
   argument, never through a shell. Pasted clipboard text is stripped the same
   way.
+
+With a files folder set up, the page also shows files that agents wrote, and
+agents may have copied them from anywhere:
+
+- Only regular files inside the folder are served: no dot files, nothing
+  reached through a link or `..`.
+- An HTML page from the folder is served and framed as a sandbox with no
+  network access. Its scripts run without this site's identity, so they
+  cannot call the API or open the terminal, and they cannot send anything out
+  by a request. A link in such a page can still take that frame to another
+  site.
+- Markdown is turned into page elements one by one, never inserted as HTML.
+  Types the page does not know are downloads, not something the browser
+  renders.
+
+The assistant is an agent like the others, with whatever connectors you gave
+it. tailherdr adds an instructions file and nothing that enforces it.
 
 With voice set up, a model can also act in your session, and what it acts on
 includes text it reads from agents' terminals, which may come from anywhere (a

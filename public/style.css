@@ -10,6 +10,7 @@
   --ok: #4cc38a;
   --busy: #e5a93b;
   --alert: #ef6461;
+  --assistant: #c4a1ff;
   --safe-top: env(safe-area-inset-top);
   --safe-bottom: env(safe-area-inset-bottom);
   color-scheme: dark;
@@ -282,6 +283,17 @@ body.selecting #keys-more { display: none; }
 #keys-more { display: flex; flex-direction: column; gap: 6px; padding: 8px; }
 #keys-more[hidden] { display: none; }
 #keys-more div { display: flex; gap: 6px; }
+/* In the sheet a key is as wide as its label needs, and the row shares out
+   what is left: equal widths cut long labels short. On a very narrow screen
+   a row wraps. */
+#keys-more div { flex-wrap: wrap; }
+#keys-more button { flex: 1 0 auto; min-width: 40px; max-width: none; padding: 0 6px; }
+/* The assistant is somewhere to go, not a key: it has its own colour. */
+#keys-more button[data-tone="assistant"] {
+  background: color-mix(in srgb, var(--assistant) 16%, var(--raised));
+  border-color: color-mix(in srgb, var(--assistant) 55%, var(--line));
+  color: var(--assistant);
+}
 
 /* ---- composer */
 
@@ -544,7 +556,8 @@ body.calling #composer { display: none; }
 
 /* The terminal is drawn by xterm.js and herdr owns the mouse, so nothing in
    it can be selected. This shows the pane's text as ordinary page text. */
-#copy {
+#copy,
+#files {
   position: fixed;
   inset: 0;
   z-index: 8;
@@ -553,9 +566,11 @@ body.calling #composer { display: none; }
   padding: var(--safe-top) env(safe-area-inset-right) var(--safe-bottom) env(safe-area-inset-left);
   background: var(--bg);
 }
-#copy[hidden] { display: none; }
+#copy[hidden],
+#files[hidden] { display: none; }
 
-#copy header {
+#copy header,
+#files header {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -564,7 +579,8 @@ body.calling #composer { display: none; }
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
-#copy h1 {
+#copy h1,
+#files > header h1 {
   flex: 1 1 auto;
   min-width: 0;
   margin: 0 4px;
@@ -574,7 +590,9 @@ body.calling #composer { display: none; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-#copy header button {
+#copy header button,
+#files header button,
+#files header a {
   flex: 0 0 auto;
   height: 36px;
   padding: 0 14px;
@@ -583,7 +601,9 @@ body.calling #composer { display: none; }
   border: 1px solid var(--line);
   font-size: 14px;
 }
-#copy header button:active { background: var(--line); }
+#copy header button:active,
+#files header button:active,
+#files header a:active { background: var(--line); }
 #copy header button:disabled { color: var(--muted); }
 #copy-all { background: var(--accent) !important; border-color: var(--accent) !important; color: var(--accent-text); font-weight: 600; }
 #copy-all:disabled { background: var(--raised) !important; border-color: var(--line) !important; }
@@ -605,6 +625,84 @@ body.calling #composer { display: none; }
   outline: none;
 }
 #copy-text.note { color: var(--muted); font-family: inherit; font-size: 15px; }
+
+/* ---- files: what agents put in the files folder, to look at or download */
+
+#files header a {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text);
+  text-decoration: none;
+}
+#files header [hidden] { display: none; }
+
+#files-list,
+#files-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+#files-list[hidden],
+#files-view[hidden] { display: none; }
+#files .note { margin: 0; padding: 18px 14px; color: var(--muted); font-size: 15px; line-height: 1.45; }
+
+#files-list button {
+  display: block;
+  width: 100%;
+  padding: 11px 14px;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+#files-list button:active { background: var(--raised); }
+#files-list .name { display: block; font-size: 16px; overflow-wrap: anywhere; }
+#files-list .about { display: block; margin-top: 3px; color: var(--muted); font-size: 13px; }
+
+#files-view iframe { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
+#files-view.picture { display: flex; padding: 10px; }
+#files-view.picture img { margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; background: #fff; }
+#files-view.picture.zoomed { display: block; }
+#files-view.picture.zoomed img { max-width: none; max-height: none; }
+#files-view pre.plain {
+  margin: 0;
+  padding: 10px 12px 24px;
+  font: 13px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#files-view,
+#files-view * { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+
+.md { padding: 6px 16px 32px; font-size: 16px; line-height: 1.55; overflow-wrap: anywhere; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 1.3em 0 0.5em; line-height: 1.25; font-weight: 650; }
+.md h1 { font-size: 1.5em; }
+.md h2 { font-size: 1.28em; padding-bottom: 0.25em; border-bottom: 1px solid var(--line); }
+.md h3 { font-size: 1.12em; }
+.md h4, .md h5, .md h6 { font-size: 1em; }
+.md p, .md ul, .md ol, .md blockquote, .md pre, .md .table { margin: 0.75em 0; }
+.md ul, .md ol { padding-left: 1.4em; }
+.md li { margin: 0.25em 0; }
+.md li > p { margin: 0.35em 0; }
+.md a { color: var(--accent); }
+.md code {
+  padding: 0.1em 0.35em;
+  border-radius: 5px;
+  background: var(--raised);
+  font: 0.88em ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+.md pre { padding: 10px 12px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); overflow-x: auto; overflow-wrap: normal; }
+.md pre code { padding: 0; background: none; font-size: 13px; line-height: 1.45; white-space: pre; }
+.md blockquote { padding: 0 0 0 12px; border-left: 3px solid var(--line); color: var(--muted); }
+.md hr { margin: 1.4em 0; border: 0; border-top: 1px solid var(--line); }
+.md img { max-width: 100%; height: auto; border-radius: 6px; background: #fff; }
+.md .table { overflow-x: auto; }
+.md table { border-collapse: collapse; font-size: 14px; overflow-wrap: break-word; }
+.md th, .md td { padding: 6px 10px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+.md th { background: var(--panel); font-weight: 600; }
 
 /* ---- toast */
 

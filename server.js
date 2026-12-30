@@ -12,6 +12,8 @@ const { WebSocketServer } = require('ws');
 const { loadConfig } = require('./lib/config');
 const { createGuard } = require('./lib/guard');
 const { createKeeper } = require('./lib/awake');
+const { listFiles, resolveFile, fileHeaders, streamFile } = require('./lib/files');
+const { prepareFolder, locate } = require('./lib/assistant');
 
 let cfg;
 try {
@@ -50,9 +52,9 @@ const sessionArgs = cfg.session ? ['--session', cfg.session] : [];
 
 // With `text`, a successful call resolves to its output as it is: what a pane
 // printed is never parsed, so it cannot pass for a herdr error.
-function herdr(args, { text = false } = {}) {
+function herdr(args, { text = false, timeout = 15000 } = {}) {
   return new Promise((resolve, reject) => {
-    execFile(cfg.herdr, [...sessionArgs, ...args], { env: childEnv(), timeout: 15000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(cfg.herdr, [...sessionArgs, ...args], { env: childEnv(), timeout, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (text && !err) return resolve(stdout);
       let body = null;
       for (const out of [stdout, stderr]) {
@@ -83,25 +85,30 @@ function getState({ fresh = false } = {}) {
     const workspaces = new Map(snap.workspaces.map((w) => [w.workspace_id, w]));
     const tabs = new Map(snap.tabs.map((t) => [t.tab_id, t]));
     const layout = snap.layouts.find((l) => l.tab_id === snap.focused_tab_id);
+    const panes = snap.panes.map((p) => {
+      const w = workspaces.get(p.workspace_id) || {};
+      const t = tabs.get(p.tab_id) || {};
+      return {
+        pane_id: p.pane_id,
+        workspace: w.label || p.workspace_id,
+        workspace_number: w.number || null,
+        tab_number: (w.tab_count || 1) > 1 ? t.number || null : null,
+        agent: p.agent || null,
+        status: p.agent ? p.agent_status : null,
+        title: p.terminal_title_stripped || '',
+        cwd: p.foreground_cwd || p.cwd || '',
+      };
+    });
+    const assistant = cfg.assistantDir ? locate(snap.panes, assistantDir()) : null;
     return {
       focused_pane_id: snap.focused_pane_id || null,
       // Size herdr currently gives the focused tab. It follows whichever
       // client last typed or resized, so it can be larger than the phone.
       focused_area: layout ? { width: layout.area.width, height: layout.area.height } : null,
-      panes: snap.panes.map((p) => {
-        const w = workspaces.get(p.workspace_id) || {};
-        const t = tabs.get(p.tab_id) || {};
-        return {
-          pane_id: p.pane_id,
-          workspace: w.label || p.workspace_id,
-          workspace_number: w.number || null,
-          tab_number: (w.tab_count || 1) > 1 ? t.number || null : null,
-          agent: p.agent || null,
-          status: p.agent ? p.agent_status : null,
-          title: p.terminal_title_stripped || '',
-          cwd: p.foreground_cwd || p.cwd || '',
-        };
-      }),
+      panes,
+      // Optional extras, for the page to offer or leave out.
+      files: !!cfg.filesDir,
+      assistant: assistant ? { pane_id: assistant.agent, shell_pane_id: assistant.shell } : null,
     };
   });
   stateCache = { at: now, promise };
@@ -234,6 +241,90 @@ async function focusAgent(body) {
   return { ok: true, pane_id: pane.pane_id };
 }
 
+// ---------------------------------------------------------------- assistant
+
+// Brings the assistant's session to the front, starting it first if no agent
+// runs in its folder: a workspace there, then the agent in it. The folder and
+// its instructions file are created when missing.
+let assistantStarting = null;
+
+// herdr reports real paths, so the folder is compared by its real path once it exists.
+let assistantReal = '';
+function assistantDir() {
+  if (!assistantReal) {
+    try {
+      assistantReal = fs.realpathSync(cfg.assistantDir);
+    } catch {
+      return cfg.assistantDir;
+    }
+  }
+  return assistantReal;
+}
+
+async function openAssistant() {
+  if (!cfg.assistantDir) throw new HttpError(404, 'assistant_off', 'The assistant is not set up');
+  const state = await getState({ fresh: true });
+  const running = state.assistant.pane_id;
+  if (running) {
+    if (state.focused_pane_id !== running) await herdr(['agent', 'focus', running]);
+    stateCache = null;
+    return { ok: true, started: false, pane_id: running };
+  }
+  if (assistantStarting) throw new HttpError(409, 'assistant_starting', 'The assistant is already starting');
+  assistantStarting = startAssistant().finally(() => {
+    assistantStarting = null;
+    stateCache = null;
+  });
+  return assistantStarting;
+}
+
+async function startAssistant() {
+  if (await prepareFolder(cfg.assistantDir, { repo: __dirname, filesDir: cfg.filesDir })) log('assistant: wrote CLAUDE.md in its folder');
+  // A shell left in that folder by an earlier try is used again.
+  let pane = (await getState({ fresh: true })).assistant.shell_pane_id;
+  if (!pane) {
+    await herdr(['workspace', 'create', '--cwd', assistantDir(), '--label', 'assistant', '--focus']);
+    for (let i = 0; i < 20 && !pane; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      pane = (await getState({ fresh: true })).assistant.shell_pane_id;
+    }
+    if (!pane) throw new HttpError(502, 'assistant_failed', 'The new workspace did not appear');
+  }
+  try {
+    await herdr(['agent', 'start', 'assistant', '--kind', 'claude', '--pane', pane, '--timeout', '30000', ...(cfg.assistantArgs.length ? ['--', ...cfg.assistantArgs] : [])], { timeout: 40000 });
+  } catch (err) {
+    // The agent is up but asks something first, such as whether to trust the
+    // folder. That is for the person to answer, in the terminal.
+    if (err.code !== 'agent_not_ready') throw err;
+    return { ok: true, started: true, pane_id: pane, waiting: true };
+  }
+  log('assistant: started');
+  return { ok: true, started: true, pane_id: pane, waiting: false };
+}
+
+// ---------------------------------------------------------------- files
+
+async function serveFile(req, res, ctx) {
+  if (!cfg.filesDir) throw new HttpError(404, 'files_off', 'No files folder is set up');
+  let rel;
+  try {
+    rel = decodeURIComponent(ctx.pathname.slice('/files/'.length));
+  } catch {
+    throw new HttpError(400, 'bad_request', 'Bad file name');
+  }
+  // Asked for by this page or opened directly, never by another site or by a
+  // page that is itself shown from the files folder.
+  const site = req.headers['sec-fetch-site'];
+  if (site !== undefined && site !== 'same-origin' && site !== 'none') throw new HttpError(403, 'cross_origin', 'Cross-origin request refused');
+  const file = await resolveFile(cfg.filesDir, rel);
+  if (!file) throw new HttpError(404, 'not_found', 'No such file');
+  // The page's own rules do not fit a file: these replace them.
+  res.removeHeader('X-Frame-Options');
+  res.writeHead(200, fileHeaders(file, { download: ctx.query.get('download') === '1' }));
+  if (req.method === 'HEAD') return res.end();
+  await streamFile(file, res);
+}
+
 // ---------------------------------------------------------------- copy
 
 // herdr keeps about this many lines per pane.
@@ -343,6 +434,7 @@ const ROOT = __dirname;
 const STATIC = {
   '/': ['public/index.html', 'text/html; charset=utf-8'],
   '/app.js': ['public/app.js', 'text/javascript; charset=utf-8'],
+  '/markdown.js': ['public/markdown.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['public/style.css', 'text/css; charset=utf-8'],
   '/icon.svg': ['public/icon.svg', 'image/svg+xml'],
   '/manifest.webmanifest': ['public/manifest.webmanifest', 'application/manifest+json'],
@@ -358,6 +450,8 @@ const SECURITY_HEADERS = {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' blob: data:",
     "connect-src 'self'",
+    // Only for the Files view, which shows a page from the files folder in a sandbox.
+    "frame-src 'self'",
     "manifest-src 'self'",
     "font-src 'self'",
     "base-uri 'none'",
@@ -411,7 +505,18 @@ async function route(req, res, ctx) {
     if (pathname === '/api/upload' && req.method === 'POST') {
       return sendJson(res, 200, await saveUpload(req));
     }
+    if (pathname === '/api/files' && req.method === 'GET') {
+      if (!cfg.filesDir) throw new HttpError(404, 'files_off', 'No files folder is set up');
+      return sendJson(res, 200, { files: await listFiles(cfg.filesDir) });
+    }
+    if (pathname === '/api/assistant' && req.method === 'POST') {
+      return sendJson(res, 200, await openAssistant());
+    }
     throw new HttpError(404, 'not_found', 'Not found');
+  }
+
+  if (pathname.startsWith('/files/') && (req.method === 'GET' || req.method === 'HEAD')) {
+    return serveFile(req, res, ctx);
   }
 
   const entry = STATIC[pathname];

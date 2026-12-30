@@ -212,8 +212,9 @@
     sendCtl({ type: 'resize', cols, rows });
   });
 
-  // `prefix` is herdr's prefix key. Change `seq` here if yours is not
-  // ctrl+space (herdr's default is ctrl+b, which would be '\x02').
+  // `herdr` is herdr's prefix key: the next key is a command for herdr itself.
+  // Change `seq` here if yours is not ctrl+space (herdr's default is ctrl+b,
+  // which would be '\x02').
   const KEYS = [
     { label: 'esc', seq: '\x1b' },
     { label: '⇧tab', seq: '\x1b[Z', raw: true },
@@ -222,25 +223,37 @@
     { label: '⏎', seq: '\r' },
     { label: '⋯', action: 'more', name: 'More keys' },
   ];
+  // `clear` empties what is typed in the terminal, such as the message an
+  // agent puts back in its input box after Escape. It is ctrl+u, which deletes
+  // back to the start of a line, repeated so that a text of many lines goes.
+  const CLEAR_INPUT = '\x15'.repeat(40);
   // Behind `⋯`: the keys needed less often, then the tools for the page itself.
   const MORE_KEYS = [
     [
       { label: 'tab', seq: '\t' },
       { label: '←', arrow: 'D' },
       { label: '→', arrow: 'C' },
-      { label: '^C', seq: '\x03', raw: true },
-      { label: 'prefix', seq: '\x00' },
+      { label: '^C', seq: '\x03', raw: true, name: 'Control C' },
+      { label: 'clear', seq: CLEAR_INPUT, raw: true, name: 'Clear what is typed in the terminal' },
       { label: 'ctrl', mod: 'ctrl' },
       { label: 'alt', mod: 'alt' },
     ],
     [
       { label: 'copy', action: 'copy' },
       { label: 'paste', action: 'paste' },
-      { label: 'keyboard', action: 'keyboard' },
-      { label: 'A−', action: 'smaller' },
-      { label: 'A+', action: 'bigger' },
+      { label: 'keyboard', action: 'keyboard', name: 'Type straight into the terminal' },
+      { label: 'A−', action: 'smaller', name: 'Smaller text' },
+      { label: 'A+', action: 'bigger', name: 'Bigger text' },
+      { label: 'herdr', seq: '\x00', name: 'herdr prefix key: the next key is a herdr command' },
     ],
   ];
+  // A third row, only for what this tailherdr has set up (see the state).
+  function extraKeys() {
+    const row = [];
+    if (state.files) row.push({ label: 'files', action: 'files' });
+    if (state.assistant) row.push({ label: 'assistant', action: 'assistant', tone: 'assistant', name: state.assistant.pane_id ? 'Go to the assistant' : 'Start the assistant' });
+    return row;
+  }
   let moreOpen = false;
 
   function setMore(open) {
@@ -256,7 +269,9 @@
     }
     if (key.action === 'more') return setMore(!moreOpen);
     // These take the screen or the keyboard, so the sheet gets out of the way.
-    if (key.action === 'keyboard' || key.action === 'copy' || key.action === 'paste') moreOpen = false;
+    if (['keyboard', 'copy', 'paste', 'files', 'assistant'].includes(key.action)) moreOpen = false;
+    if (key.action === 'files') return renderKeys(), openFiles();
+    if (key.action === 'assistant') return renderKeys(), openAssistant();
     if (key.action === 'keyboard') return setKeyboard(!keyboardOn);
     if (key.action === 'copy') return renderKeys(), openSelect();
     if (key.action === 'paste') return renderKeys(), pasteClipboard();
@@ -285,6 +300,8 @@
     btn.type = 'button';
     btn.textContent = key.label;
     if (key.name) btn.setAttribute('aria-label', key.name);
+    if (key.name) btn.title = key.name;
+    if (key.tone) btn.dataset.tone = key.tone;
     // `⋯` is also lit while ctrl or alt waits for its key, which may be out of sight.
     const on =
       (key.mod && sticky[key.mod]) ||
@@ -303,8 +320,9 @@
     $('keys').replaceChildren(...KEYS.map(keyButton));
     const more = $('keys-more');
     more.hidden = !moreOpen;
+    const extra = extraKeys();
     more.replaceChildren(
-      ...MORE_KEYS.map((group) => {
+      ...[...MORE_KEYS, ...(extra.length ? [extra] : [])].map((group) => {
         const row = document.createElement('div');
         row.append(...group.map(keyButton));
         return row;
@@ -546,8 +564,9 @@
 
   // ------------------------------------------------------------ herdr state
 
-  let state = { focused_pane_id: null, focused_area: null, panes: [] };
+  let state = { focused_pane_id: null, focused_area: null, panes: [], files: false, assistant: null };
   let stateError = '';
+  let extrasShown = '';
   let lastActivity = 0;
   let lastClaim = 0;
 
@@ -596,10 +615,16 @@
         reattach();
       }
     } catch (err) {
-      state = { focused_pane_id: null, focused_area: null, panes: [] };
+      // What is set up does not change because one request failed.
+      state = { focused_pane_id: null, focused_area: null, panes: [], files: state.files, assistant: state.assistant };
       stateError = err.message;
     }
     renderTarget();
+    const extras = JSON.stringify([state.files, state.assistant && !!state.assistant.pane_id]);
+    if (extras !== extrasShown) {
+      extrasShown = extras;
+      renderKeys();
+    }
     if (call) tellFocus(call);
     // Only while this page is in use: an open but idle page must not keep
     // taking the size away from someone typing at the computer.
@@ -1080,9 +1105,305 @@
   document.addEventListener('keydown', (ev) => {
     if (ev.key !== 'Escape') return;
     closeCopy();
+    closeFiles();
     closeSelect();
     closeLink();
   });
+
+  // ------------------------------------------------------------ files
+  //
+  // Optional. Agents put something in the files folder for you to look at;
+  // this lists it, newest first, and shows or downloads a file. A page from
+  // the folder is shown in a sandbox (the server says so too), and Markdown is
+  // built element by element, so a file never becomes part of this page.
+
+  const TEXT_LIMIT = 1.5 * 1024 * 1024;
+  let filesShown = 0;
+
+  const el = (tag, text, className) => {
+    const node = document.createElement(tag);
+    if (text) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  };
+
+  function sizeText(n) {
+    if (n < 1000) return `${n} B`;
+    if (n < 1e6) return `${Math.round(n / 1000)} kB`;
+    return `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`;
+  }
+
+  function ageText(ms) {
+    const min = Math.round((Date.now() - ms) / 60000);
+    if (min < 1) return 'just now';
+    if (min < 60) return `${min} min ago`;
+    if (min < 24 * 60) return `${Math.round(min / 60)} h ago`;
+    if (min < 7 * 24 * 60) return `${Math.round(min / 60 / 24)} d ago`;
+    return new Date(ms).toLocaleDateString();
+  }
+
+  const fileUrl = (path, download) => 'files/' + path.split('/').map(encodeURIComponent).join('/') + (download ? '?download=1' : '');
+
+  // Where a picture named in a Markdown file is, if it is in the files folder.
+  function nearbyFile(dir, src) {
+    if (/^data:image\/(png|jpeg|gif|webp);base64,/i.test(src)) return src;
+    if (/^[a-z][a-z0-9+.-]*:|^\/|\\/i.test(src)) return null;
+    const parts = dir ? dir.split('/') : [];
+    for (const part of src.split(/[?#]/)[0].split('/')) {
+      if (part === '' || part === '.') continue;
+      if (part === '..') {
+        if (!parts.length) return null;
+        parts.pop();
+      } else {
+        try {
+          parts.push(decodeURIComponent(part));
+        } catch {
+          return null;
+        }
+      }
+    }
+    return parts.length ? fileUrl(parts.join('/')) : null;
+  }
+
+  function mdInline(parent, pieces, dir) {
+    for (const p of pieces) {
+      if (p.t === 'text') parent.append(p.v);
+      else if (p.t === 'code') parent.append(el('code', p.v));
+      else if (p.t === 'br') parent.append(el('br'));
+      else if (p.t === 'image') {
+        const src = nearbyFile(dir, p.src);
+        if (!src) {
+          parent.append(p.alt || p.src);
+          continue;
+        }
+        const img = el('img');
+        img.alt = p.alt;
+        img.loading = 'lazy';
+        img.src = src;
+        parent.append(img);
+      } else {
+        let node;
+        if (p.t === 'link' && /^(https?:\/\/|mailto:)/i.test(p.href)) {
+          node = el('a');
+          node.href = p.href;
+          node.target = '_blank';
+          node.rel = 'noopener noreferrer';
+        } else {
+          node = el({ strong: 'strong', em: 'em', del: 'del' }[p.t] || 'span');
+        }
+        mdInline(node, p.c, dir);
+        parent.append(node);
+      }
+    }
+  }
+
+  function mdBlocks(parent, blocks, dir) {
+    for (const b of blocks) {
+      if (b.type === 'heading') {
+        const h = el('h' + b.level);
+        mdInline(h, b.inline, dir);
+        parent.append(h);
+      } else if (b.type === 'para') {
+        const para = el('p');
+        mdInline(para, b.inline, dir);
+        parent.append(para);
+      } else if (b.type === 'code') {
+        const pre = el('pre');
+        pre.append(el('code', b.text));
+        parent.append(pre);
+      } else if (b.type === 'rule') {
+        parent.append(el('hr'));
+      } else if (b.type === 'quote') {
+        const quote = el('blockquote');
+        mdBlocks(quote, b.blocks, dir);
+        parent.append(quote);
+      } else if (b.type === 'list') {
+        const list = el(b.ordered ? 'ol' : 'ul');
+        if (b.ordered && b.start !== 1) list.start = b.start;
+        for (const item of b.items) {
+          const li = el('li');
+          // A plain item is its text; only a longer one keeps paragraphs.
+          if (item.length && item[0].type === 'para' && item.slice(1).every((x) => x.type === 'list')) {
+            mdInline(li, item[0].inline, dir);
+            mdBlocks(li, item.slice(1), dir);
+          } else {
+            mdBlocks(li, item, dir);
+          }
+          list.append(li);
+        }
+        parent.append(list);
+      } else if (b.type === 'table') {
+        const table = el('table');
+        const row = (cells, tag) => {
+          const tr = el('tr');
+          for (const cell of cells) {
+            const td = el(tag);
+            mdInline(td, cell, dir);
+            tr.append(td);
+          }
+          return tr;
+        };
+        const head = el('thead');
+        head.append(row(b.head, 'th'));
+        const body = el('tbody');
+        body.append(...b.rows.map((cells) => row(cells, 'td')));
+        table.append(head, body);
+        const wrap = el('div', '', 'table');
+        wrap.append(table);
+        parent.append(wrap);
+      }
+    }
+  }
+
+  function closeFiles() {
+    filesShown++;
+    $('files').hidden = true;
+    // Also stops a page that was being shown.
+    $('files-view').replaceChildren();
+    $('files-list').replaceChildren();
+  }
+
+  function openFiles() {
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    setTray(false);
+    $('files').hidden = false;
+    listFiles();
+  }
+
+  async function listFiles() {
+    const shown = ++filesShown;
+    const list = $('files-list');
+    const view = $('files-view');
+    $('files-title').textContent = 'Files';
+    $('files-back').hidden = true;
+    $('files-download').hidden = true;
+    view.hidden = true;
+    view.replaceChildren();
+    list.hidden = false;
+    if (!list.childElementCount) list.replaceChildren(el('p', 'Loading…', 'note'));
+    let files;
+    try {
+      files = (await api('GET', 'api/files')).files;
+    } catch (err) {
+      if (shown === filesShown) list.replaceChildren(el('p', err.message, 'note'));
+      return;
+    }
+    if (shown !== filesShown) return;
+    if (!files.length) {
+      list.replaceChildren(el('p', 'Nothing here yet. What an agent puts in the files folder shows up here.', 'note'));
+      return;
+    }
+    list.replaceChildren(
+      ...files.map((f) => {
+        const cut = f.path.lastIndexOf('/');
+        const row = el('button');
+        row.type = 'button';
+        row.append(el('span', f.path.slice(cut + 1), 'name'), el('span', [cut > 0 ? f.path.slice(0, cut) : '', ageText(f.mtime), sizeText(f.size)].filter(Boolean).join(' · '), 'about'));
+        row.addEventListener('click', () => showFile(f));
+        return row;
+      }),
+    );
+  }
+
+  async function showFile(f) {
+    const shown = ++filesShown;
+    const cut = f.path.lastIndexOf('/');
+    const name = f.path.slice(cut + 1);
+    const dir = cut > 0 ? f.path.slice(0, cut) : '';
+    const view = $('files-view');
+    $('files-title').textContent = name;
+    $('files-back').hidden = false;
+    const download = $('files-download');
+    download.href = fileUrl(f.path, true);
+    download.setAttribute('download', name);
+    download.hidden = false;
+    $('files-list').hidden = true;
+    view.className = '';
+    view.replaceChildren();
+    view.hidden = false;
+    view.scrollTop = 0;
+    const note = (message) => view.replaceChildren(el('p', message, 'note'));
+
+    if (f.kind === 'image') {
+      const img = el('img');
+      img.alt = name;
+      img.src = fileUrl(f.path);
+      // A tap switches between fitting the screen and full size.
+      img.addEventListener('click', () => view.classList.toggle('zoomed'));
+      view.className = 'picture';
+      view.append(img);
+    } else if (f.kind === 'html') {
+      const frame = el('iframe');
+      frame.setAttribute('sandbox', 'allow-scripts');
+      frame.setAttribute('referrerpolicy', 'no-referrer');
+      frame.title = name;
+      frame.src = fileUrl(f.path);
+      view.append(frame);
+    } else if (f.kind === 'markdown' || f.kind === 'text') {
+      if (f.size > TEXT_LIMIT) return note('Too large to show here. Download it instead.');
+      note('Loading…');
+      let body;
+      try {
+        const res = await fetch(fileUrl(f.path));
+        if (!res.ok) throw new Error(res.status === 404 ? 'This file is no longer there.' : `Could not load it (${res.status})`);
+        body = await res.text();
+      } catch (err) {
+        if (shown === filesShown) note(err.message || 'Cannot reach tailherdr');
+        return;
+      }
+      if (shown !== filesShown) return;
+      let page = null;
+      if (f.kind === 'markdown' && typeof window.parseMarkdown === 'function') {
+        try {
+          page = el('div', '', 'md');
+          mdBlocks(page, window.parseMarkdown(body), dir);
+        } catch {
+          page = null;
+        }
+      }
+      view.replaceChildren(page || el('pre', body, 'plain'));
+    } else if (f.kind === 'pdf') {
+      const open = el('a', 'Open the PDF');
+      open.href = fileUrl(f.path);
+      open.target = '_blank';
+      open.rel = 'noopener';
+      const para = el('p', '', 'note');
+      para.append(open, ' in the browser, or download it.');
+      view.append(para);
+    } else {
+      note('No preview for this kind of file. Download it instead.');
+    }
+  }
+
+  $('files-done').addEventListener('click', closeFiles);
+  $('files-back').addEventListener('click', listFiles);
+
+  // ------------------------------------------------------------ assistant
+  //
+  // Optional. One agent session with a folder of its own, for what is not
+  // about a code repository. The button goes to it, starting it first if it
+  // is not running.
+
+  let assistantBusy = false;
+
+  async function openAssistant() {
+    if (assistantBusy) return;
+    assistantBusy = true;
+    const starting = !(state.assistant && state.assistant.pane_id);
+    if (starting) toast('Starting the assistant…');
+    try {
+      const res = await api('POST', 'api/assistant');
+      // Not this page's own doing as far as the terminal knows: re-attach.
+      lastTermInput = 0;
+      await refreshState();
+      if (res.waiting) toast('The assistant asks something before it starts. Answer it in the terminal.');
+      else if (res.started) toast('The assistant is ready');
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      assistantBusy = false;
+    }
+  }
 
   // ------------------------------------------------------------ images
 
