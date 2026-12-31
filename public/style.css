@@ -11,6 +11,19 @@
   --busy: #e5a93b;
   --alert: #ef6461;
   --assistant: #c4a1ff;
+  /* Glass: what the controls are made of. A translucent fill, a lit upper
+     edge, and a spring when pressed. */
+  --glass: linear-gradient(180deg, rgba(255, 255, 255, 0.17), rgba(255, 255, 255, 0.05) 48%, rgba(255, 255, 255, 0.1));
+  --glass-pressed: linear-gradient(180deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.14));
+  --glass-edge:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.09),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 4px 12px rgba(0, 0, 0, 0.42);
+  --orb: radial-gradient(130% 130% at 30% 12%, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0.05) 58%, rgba(255, 255, 255, 0.1));
+  --spring: cubic-bezier(0.3, 1.8, 0.5, 1);
+  /* The colour of the focused agent's state; app.js sets data-agent. */
+  --glow: #7d8ba3;
   --safe-top: env(safe-area-inset-top);
   --safe-bottom: env(safe-area-inset-bottom);
   color-scheme: dark;
@@ -18,10 +31,16 @@
 
 * { box-sizing: border-box; }
 
+html[data-agent="working"] { --glow: var(--busy); }
+html[data-agent="blocked"] { --glow: var(--alert); }
+html[data-agent="done"] { --glow: var(--ok); }
+
 html, body {
   margin: 0;
   height: 100%;
-  background: var(--bg);
+  /* The colour of the composer: iOS takes the page's colour for what it paints
+     itself below the page (its toolbar, or the band under a Home Screen app). */
+  background: var(--panel);
   color: var(--text);
   overscroll-behavior: none;
   -webkit-text-size-adjust: 100%;
@@ -81,6 +100,7 @@ button {
   display: flex;
   flex-direction: column;
   padding: var(--safe-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  background: var(--bg);
 }
 
 /* ---- terminal */
@@ -160,25 +180,20 @@ body.selecting #keys { display: none; }
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
+  position: relative;
+  gap: 7px;
+  padding: 8px 8px 6px;
   background: var(--panel);
-  border-top: 1px solid var(--line);
 }
 #selbar[hidden] { display: none; }
 #selbar button {
   flex: 0 0 auto;
-  height: 36px;
-  padding: 0 12px;
-  border-radius: 8px;
-  background: var(--raised);
-  border: 1px solid var(--line);
+  height: 38px;
+  padding: 0 14px;
   font-size: 14px;
   white-space: nowrap;
 }
-#selbar button:active { background: var(--line); }
-#selbar button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
-#selbar button.primary:disabled { background: var(--raised); border-color: var(--line); color: var(--muted); font-weight: 400; }
+#selbar button.primary { font-weight: 600; }
 #sel-hint {
   flex: 1 1 auto;
   min-width: 0;
@@ -235,64 +250,127 @@ body.selecting #keys { display: none; }
 /* Six keys that fit a phone without scrolling. The rest are behind `⋯`. */
 #keys {
   flex: 0 0 auto;
+  position: relative;
   display: flex;
-  gap: 6px;
-  padding: 6px 8px;
+  gap: 7px;
+  padding: 8px 8px 6px;
   background: var(--panel);
-  border-top: 1px solid var(--line);
 }
 /* Not needed while writing, and the space is better spent on the terminal. */
 body.composing #keys,
 body.composing #keys-more,
 body.selecting #keys-more { display: none; }
 
+/* A line of light where the terminal ends, in the colour of the focused
+   agent's state, with its bloom behind the keys. While the keys are away it
+   sits on whatever took their place. */
+#keys::before,
+#selbar::before,
+body.composing #composer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(90deg, transparent, var(--glow) 18%, color-mix(in srgb, var(--glow) 55%, white) 50%, var(--glow) 82%, transparent) top / 100% 1.5px no-repeat,
+    radial-gradient(60% 30px at 50% 0, color-mix(in srgb, var(--glow) 55%, transparent), transparent) top / 100% 100% no-repeat,
+    radial-gradient(90% 100% at 50% 0, color-mix(in srgb, var(--glow) 34%, transparent), transparent) top / 100% 100% no-repeat;
+}
+/* Blocked: the line throbs. Working: a light travels along it. */
+html[data-agent="blocked"] #keys::before,
+html[data-agent="blocked"] #selbar::before,
+html[data-agent="blocked"] body.composing #composer::before { animation: glow-throb 1.3s ease-in-out infinite; }
+#keys::after {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 0;
+  width: 28%;
+  height: 4px;
+  border-radius: 2px;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--glow) 35%, white), transparent);
+}
+html[data-agent="working"] #keys::after { opacity: 1; animation: glow-sweep 2.2s ease-in-out infinite alternate; }
+@keyframes glow-throb { 50% { opacity: 0.35; } }
+@keyframes glow-sweep { from { transform: translateX(-60%); } to { transform: translateX(320%); } }
+
+/* Every key and button of the strips is a pill of glass. */
+#keys button,
+#keys-more button,
+#selbar button,
+#call-auto,
+#call-actions button {
+  position: relative;
+  z-index: 1;
+  border: 0;
+  border-radius: 999px;
+  color: #f2f5f9;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(10px) saturate(190%);
+  backdrop-filter: blur(10px) saturate(190%);
+  box-shadow: var(--glass-edge);
+  transition: transform 0.2s var(--spring), background 0.15s;
+}
+#keys button:active,
+#keys-more button:active,
+#selbar button:active,
+#call-actions button:active,
+.icon:active {
+  transform: scale(0.92);
+  background: var(--glass-pressed);
+}
+/* Lit: a key that is held, and the button that says yes. */
+#keys button.on,
+#keys-more button.on,
+#selbar button.primary,
+#call-auto[aria-pressed="true"],
+#call-actions button.primary {
+  color: var(--accent-text);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 70%, white), var(--accent) 60%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 0 16px color-mix(in srgb, var(--accent) 55%, transparent), 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+#selbar button.primary:disabled { color: var(--muted); background: var(--glass); box-shadow: var(--glass-edge); font-weight: 400; }
+
 #keys button,
 #keys-more button {
   flex: 1 1 0;
   min-width: 0;
   max-width: 96px;
-  height: 36px;
+  height: 38px;
   padding: 0 4px;
-  border-radius: 8px;
-  background: var(--raised);
-  border: 1px solid var(--line);
   font: 13px/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  color: var(--text);
   white-space: nowrap;
-}
-#keys button:active,
-#keys-more button:active { background: var(--line); }
-#keys button.on,
-#keys-more button.on {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-text);
 }
 
 /* What floats over the bottom of the terminal: the sheet of extra keys and,
    in a call, the message that waits for its yes. Showing them does not resize
-   the terminal. */
+   the terminal. They are frosted glass: the terminal shows through, blurred. */
 #float { flex: 0 0 0; height: 0; position: relative; z-index: 3; }
 #float-in { position: absolute; left: 0; right: 0; bottom: 0; }
 #keys-more,
-#call-card {
-  background: var(--panel);
-  border-top: 1px solid var(--line);
-  box-shadow: 0 -10px 24px rgba(0, 0, 0, 0.35);
+#call-card,
+#tray {
+  background: rgba(24, 28, 35, 0.5);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 16px 44px rgba(0, 0, 0, 0.6);
 }
-#keys-more { display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+#keys-more,
+#call-card { margin: 0 4px 6px; border-radius: 24px; }
+#keys-more { display: flex; flex-direction: column; gap: 7px; padding: 10px 8px; }
 #keys-more[hidden] { display: none; }
-#keys-more div { display: flex; gap: 6px; }
 /* In the sheet a key is as wide as its label needs, and the row shares out
    what is left: equal widths cut long labels short. On a very narrow screen
    a row wraps. */
-#keys-more div { flex-wrap: wrap; }
-#keys-more button { flex: 1 0 auto; min-width: 40px; max-width: none; padding: 0 6px; }
+#keys-more div { display: flex; flex-wrap: wrap; gap: 5px; }
+/* A blur inside a blur costs more than it shows. */
+#keys-more button { flex: 1 0 auto; min-width: 40px; max-width: none; padding: 0 5px; -webkit-backdrop-filter: none; backdrop-filter: none; }
 /* The assistant is somewhere to go, not a key: it has its own colour. */
 #keys-more button[data-tone="assistant"] {
-  background: color-mix(in srgb, var(--assistant) 16%, var(--raised));
-  border-color: color-mix(in srgb, var(--assistant) 55%, var(--line));
   color: var(--assistant);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--assistant) 34%, transparent), color-mix(in srgb, var(--assistant) 12%, transparent));
 }
 
 /* ---- composer */
@@ -302,10 +380,12 @@ body.selecting #keys-more { display: none; }
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 6px 8px calc(8px + var(--safe-bottom));
+  padding: 4px 8px calc(8px + var(--safe-bottom));
   background: var(--panel);
   position: relative;
 }
+/* Room for the line of light, which moves here while the keys are away. */
+body.composing #composer { padding-top: 10px; }
 
 /* Attached images live behind the picture button: a count on the icon, and a
    tray that floats over the terminal when the icon is tapped. */
@@ -319,10 +399,7 @@ body.selecting #keys-more { display: none; }
   gap: 8px;
   padding: 8px;
   overflow-x: auto;
-  border-radius: 14px;
-  border: 1px solid var(--line);
-  background: var(--raised);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  border-radius: 18px;
 }
 #tray[hidden] { display: none; }
 
@@ -376,9 +453,11 @@ body.selecting #keys-more { display: none; }
 #attach.has { color: var(--text); }
 
 #input-row {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: flex-end;
-  gap: 6px;
+  gap: 8px;
 }
 
 #text {
@@ -387,17 +466,22 @@ body.selecting #keys-more { display: none; }
   max-height: var(--composer-max, 130px);
   overflow-y: auto;
   margin: 0;
-  padding: 9px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--line);
-  background: var(--bg);
+  padding: 9px 15px;
+  border: 0;
+  border-radius: 20px;
+  /* A well let into the glass. */
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.3), rgba(255, 255, 255, 0.05));
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.09), 0 1px 0 rgba(255, 255, 255, 0.12);
+  transition: box-shadow 0.2s;
   color: var(--text);
   /* 16px keeps iOS from zooming the page when the field is focused. */
   font: 16px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
   resize: none;
   outline: none;
 }
-#text:focus { border-color: var(--accent); }
+#text:focus {
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55), inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 80%, transparent), 0 0 20px color-mix(in srgb, var(--accent) 35%, transparent);
+}
 /* Closed: one unwrapped line of the draft. The tall line box keeps the
    second line out of the padding, where it would otherwise peek through. */
 body:not(.composing) #text {
@@ -418,12 +502,29 @@ body:not(.composing) #text {
   height: 40px;
   display: grid;
   place-items: center;
-  border-radius: 12px;
-  color: var(--muted);
+  border-radius: 50%;
+  color: #dfe5ec;
+  background: var(--orb);
+  box-shadow: var(--glass-edge);
+  transition: transform 0.2s var(--spring);
 }
-.icon:active { background: var(--raised); }
-.icon.primary { background: var(--accent); color: var(--accent-text); }
-.icon.primary:disabled { background: var(--raised); color: var(--muted); cursor: default; }
+/* An orb of coloured glass: send, and in a call the red ones. */
+.icon.primary,
+#call-end,
+#call-mute[aria-pressed="true"] {
+  background: radial-gradient(130% 130% at 30% 12%, color-mix(in srgb, var(--tint) 45%, white), var(--tint) 52%, color-mix(in srgb, var(--tint) 72%, black));
+}
+.icon.primary {
+  --tint: var(--accent);
+  color: var(--accent-text);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 0 18px color-mix(in srgb, var(--accent) 60%, transparent), 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+.icon.primary:disabled {
+  color: var(--muted);
+  background: radial-gradient(130% 130% at 30% 12%, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.03) 58%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+  cursor: default;
+}
 
 #call[hidden] { display: none; }
 
@@ -474,7 +575,13 @@ body.calling #composer { display: none; }
 @keyframes call-pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) {
   #callbar[data-state="thinking"] #call-dot,
-  #callbar[data-state="lost"] #call-dot { animation: none; }
+  #callbar[data-state="lost"] #call-dot,
+  #call-mute::before,
+  #call-mute::after,
+  #keys::before,
+  #keys::after,
+  #selbar::before,
+  #composer::before { animation: none !important; }
 }
 #call-state { flex: 0 0 auto; color: var(--text); font-weight: 600; }
 #call-agent {
@@ -484,25 +591,54 @@ body.calling #composer { display: none; }
   white-space: nowrap;
 }
 
-#call-head .icon { width: 36px; height: 36px; border-radius: 10px; }
+#call-head .icon { width: 36px; height: 36px; }
 #call-auto {
   flex: 0 0 auto;
   height: 36px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--raised);
+  padding: 0 14px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--muted);
 }
-#call-auto[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+#call-auto[aria-pressed="false"] { color: var(--muted); }
 #call-auto:disabled { opacity: 0.5; }
-#call-mute { background: var(--raised); color: var(--text); }
 #call-mute .slash { display: none; }
-#call-mute[aria-pressed="true"] { background: var(--alert); color: #fff; }
+#call-mute[aria-pressed="true"] { --tint: var(--alert); color: #fff; }
 #call-mute[aria-pressed="true"] .slash { display: inline; }
-#call-end { margin-left: 6px; background: var(--alert); color: #fff; }
+#call-end { --tint: var(--alert); margin-left: 6px; color: #fff; }
+
+/* The microphone shows the call: a ring that breathes while it listens,
+   turns while it thinks and ripples while it speaks. */
+#call-mute::before,
+#call-mute::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2px solid var(--ring, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+#callbar[data-state="listening"] #call-mute,
+#callbar[data-state="hearing"] #call-mute { --ring: var(--ok); }
+#callbar[data-state="listening"] #call-mute::after { opacity: 0.75; animation: ring-breathe 2.8s ease-in-out infinite; }
+#callbar[data-state="hearing"] #call-mute { color: var(--ok); }
+#callbar[data-state="hearing"] #call-mute::after { opacity: 1; box-shadow: 0 0 14px var(--ok); animation: ring-breathe 0.6s ease-in-out infinite; }
+#callbar[data-state="thinking"] #call-mute::after {
+  opacity: 1;
+  border-color: transparent;
+  background: conic-gradient(from 0deg, transparent 15%, var(--busy));
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+  animation: ring-spin 0.9s linear infinite;
+}
+#callbar[data-state="speaking"] #call-mute { --ring: var(--accent); color: var(--accent); }
+#callbar[data-state="speaking"] #call-mute::before,
+#callbar[data-state="speaking"] #call-mute::after { animation: ring-ripple 1.5s ease-out infinite; }
+#callbar[data-state="speaking"] #call-mute::before { animation-delay: 0.75s; }
+#callbar[data-state="hold"] #call-mute { opacity: 0.45; }
+@keyframes ring-breathe { 50% { transform: scale(1.14); opacity: 0.3; } }
+@keyframes ring-spin { to { transform: rotate(360deg); } }
+@keyframes ring-ripple { from { transform: scale(0.9); opacity: 0.9; } to { transform: scale(1.75); opacity: 0; } }
 
 /* One slot of a fixed height: the newest two lines of speech, or the buttons
    while something waits for an answer. */
@@ -528,19 +664,14 @@ body.calling #composer { display: none; }
   min-width: 0;
   height: 40px;
   padding: 0 10px;
-  border-radius: 12px;
-  border: 1px solid var(--line);
-  background: var(--raised);
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-#call-actions button:active { background: var(--line); }
-#call-actions button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 #call-actions button:disabled { opacity: 0.5; cursor: default; }
 
-#call-card { padding: 10px 12px; font-size: 15px; line-height: 20px; color: var(--text); }
+#call-card { padding: 14px 16px; font-size: 15px; line-height: 20px; color: var(--text); }
 #call-card[hidden] { display: none; }
 #call-card-text {
   margin: 0;

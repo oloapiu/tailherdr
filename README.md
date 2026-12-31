@@ -15,6 +15,9 @@ client, and adds four things a phone needs:
   cannot type. `⋯` opens the rest: `tab`, left, right, `^C`, `clear`, `ctrl`,
   `alt`, and copy, paste, keyboard, text size and herdr's prefix key. Dragging
   on the terminal scrolls.
+- **A line of light for the agent's state.** The line above the keys takes the
+  colour of the focused agent: amber and moving while it works, pulsing red
+  when it waits for you, green when it is done.
 - **Copy, paste and links.** Hold a finger on the terminal to freeze the screen
   as ordinary text you can select and copy; `paste` types the phone's clipboard
   into the terminal; tapping a web address offers to open it.

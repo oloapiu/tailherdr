@@ -581,6 +581,8 @@
   function renderTarget() {
     const target = currentTarget();
     text.placeholder = target ? paneName(target) : stateError || 'No pane focused';
+    // The line of light above the keys takes the colour of this state.
+    document.documentElement.dataset.agent = (target && target.status) || '';
     updateSend();
   }
 
