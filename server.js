@@ -458,6 +458,8 @@ const STATIC = {
   '/markdown.js': ['public/markdown.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['public/style.css', 'text/css; charset=utf-8'],
   '/icon.svg': ['public/icon.svg', 'image/svg+xml'],
+  // iOS takes a Home Screen icon only as a PNG.
+  '/icon.png': ['public/icon.png', 'image/png'],
   '/manifest.webmanifest': ['public/manifest.webmanifest', 'application/manifest+json'],
   '/vendor/xterm.js': ['node_modules/@xterm/xterm/lib/xterm.js', 'text/javascript; charset=utf-8'],
   '/vendor/xterm.css': ['node_modules/@xterm/xterm/css/xterm.css', 'text/css; charset=utf-8'],

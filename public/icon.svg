@@ -1,5 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0b0d10"/>
-  <path d="M17 22l11 10-11 10" fill="none" stroke="#5b9dff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M33 43h14" stroke="#d7dce3" stroke-width="5" stroke-linecap="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 640 640"><title>Tailherdr Refined</title><rect width="640" height="640" fill="#0B0D10"/><g transform="translate(0 -12)"><path fill="#D7DCE3" d="M205 170 Q212 146 236 133 L314 91 C348 73 373 99 357 133 L326 198 H400 C453 198 441 275 389 275 H299 L250 418 C231 474 252 501 303 501 C348 501 389 483 426 455 C477 416 500 366 488 311 C486 302 495 298 501 305 C547 357 542 439 483 500 C435 550 358 582 277 582 C160 582 111 511 144 399 Z"/><path fill="#FCE94F" d="M426 455 C477 416 500 366 488 311 C486 302 495 298 501 305 C547 357 542 439 483 500 Q477 462 426 455 Z"/></g></svg>
