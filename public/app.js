@@ -78,10 +78,20 @@
   // until the first state arrives after attaching.
   let shownFocus;
 
+  let overlayTimer = 0;
   function overlay(message, withButton) {
+    clearTimeout(overlayTimer);
+    overlayTimer = 0;
     $('overlay').hidden = !message;
     $('overlay-msg').textContent = message || '';
     $('overlay-btn').hidden = !withButton;
+  }
+  // A connection that comes back within a moment should not darken the screen:
+  // the message waits, and the last screen stays readable meanwhile.
+  function overlaySoon(message) {
+    if (!$('overlay').hidden) return overlay(message);
+    $('overlay-msg').textContent = message;
+    if (!overlayTimer) overlayTimer = setTimeout(() => overlay($('overlay-msg').textContent), 900);
   }
 
   function sendCtl(msg) {
@@ -91,7 +101,7 @@
   function connect() {
     clearTimeout(retryTimer);
     if (ws && ws.readyState <= WebSocket.OPEN) return;
-    overlay('Connecting…');
+    overlaySoon('Connecting…');
     endMessage = '';
 
     const url = new URL('pty', location.href);
@@ -133,7 +143,8 @@
         overlay(endMessage || ev.reason || 'Disconnected', true);
         return;
       }
-      overlay('Disconnected. Reconnecting…', retry > 2);
+      if (retry > 2) overlay('Disconnected. Reconnecting…', true);
+      else overlaySoon('Disconnected. Reconnecting…');
       retryTimer = setTimeout(connect, Math.min(5000, 400 * 2 ** retry++));
     };
   }
@@ -165,10 +176,18 @@
     retry = 0;
     connect();
   });
+  // A page that was out of sight for more than a moment has almost certainly
+  // lost its connection, whatever the socket says. Asking it first would cost
+  // seconds of waiting for no answer, so it gets a new one straight away.
+  let hiddenAt = 0;
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) return;
+    if (document.hidden) {
+      hiddenAt = Date.now();
+      return;
+    }
     lastActivity = Date.now();
-    checkAlive();
+    if (hiddenAt && Date.now() - hiddenAt > 5000) reattach();
+    else checkAlive();
     refreshState();
   });
   window.addEventListener('pageshow', checkAlive);

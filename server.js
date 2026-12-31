@@ -14,6 +14,7 @@ const { createGuard } = require('./lib/guard');
 const { createKeeper } = require('./lib/awake');
 const { listFiles, resolveFile, fileHeaders, streamFile } = require('./lib/files');
 const { prepareFolder, locate } = require('./lib/assistant');
+const { pageFile } = require('./lib/pagefiles');
 
 let cfg;
 try {
@@ -521,9 +522,9 @@ async function route(req, res, ctx) {
 
   const entry = STATIC[pathname];
   if (!entry || (req.method !== 'GET' && req.method !== 'HEAD')) throw new HttpError(404, 'not_found', 'Not found');
-  const data = await fsp.readFile(path.join(ROOT, entry[0]));
-  res.writeHead(200, { 'Content-Type': entry[1], 'Content-Length': data.length });
-  res.end(req.method === 'HEAD' ? undefined : data);
+  const page = await pageFile(path.join(ROOT, entry[0]), entry[1], req.headers);
+  res.writeHead(page.status, page.headers);
+  res.end(req.method === 'HEAD' || !page.body ? undefined : page.body);
 }
 
 const server = http.createServer((req, res) => {
