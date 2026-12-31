@@ -370,6 +370,9 @@ html[data-agent="working"] #keys::after { opacity: 1; animation: glow-sweep 2.2s
 #keys-more div { display: flex; flex-wrap: wrap; gap: 5px; }
 /* A blur inside a blur costs more than it shows. */
 #keys-more button { flex: 1 0 auto; min-width: 40px; max-width: none; padding: 0 5px; }
+/* The last row holds up to three named actions, a third of the row each, so
+   one alone is not stretched across the sheet. */
+#keys-more div:last-child button { flex: 1 1 0; max-width: calc((100% - 10px) / 3); }
 /* The assistant is somewhere to go, not a key: it has its own colour. */
 #keys-more button[data-tone="assistant"] {
   color: var(--assistant);

@@ -14,7 +14,8 @@ client, and adds four things a phone needs:
 - **A key strip.** `esc`, `⇧tab`, up, down and `⏎`, which a phone keyboard
   cannot type. `⋯` opens the rest: `tab`, left, right, `^C`, `clear`, `ctrl`,
   `alt`, and copy, paste, keyboard, text size and herdr's prefix key. Dragging
-  on the terminal scrolls.
+  on the terminal scrolls. `rename` gives the workspace in front a new name,
+  which is the one the composer shows and a voice call uses.
 - **A line of light for the agent's state.** The line above the keys takes the
   colour of the focused agent: amber and moving while it works, pulsing red
   when it waits for you, green once it has finished, until you move to another

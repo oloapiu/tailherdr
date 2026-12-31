@@ -91,6 +91,7 @@ function getState({ fresh = false } = {}) {
       const t = tabs.get(p.tab_id) || {};
       return {
         pane_id: p.pane_id,
+        workspace_id: p.workspace_id,
         workspace: w.label || p.workspace_id,
         workspace_number: w.number || null,
         tab_number: (w.tab_count || 1) > 1 ? t.number || null : null,
@@ -240,6 +241,25 @@ async function focusAgent(body) {
     stateCache = null;
   }
   return { ok: true, pane_id: pane.pane_id };
+}
+
+// A workspace's name is what the page shows for its panes and what a voice
+// call says, so a short one that is easy to say is worth having.
+async function renameWorkspace(body) {
+  if (!body || typeof body.pane_id !== 'string' || typeof body.name !== 'string') {
+    throw new HttpError(400, 'bad_request', 'pane_id and name are required');
+  }
+  const name = cleanText(body.name).replace(/\s+/g, ' ').trim();
+  // herdr would read a leading dash as one of its options.
+  if (!name || name.length > 40 || name.startsWith('-')) {
+    throw new HttpError(400, 'bad_name', 'A name has 1 to 40 characters and does not start with a dash');
+  }
+  const state = await getState({ fresh: true });
+  const pane = state.panes.find((p) => p.pane_id === body.pane_id);
+  if (!pane) throw new HttpError(404, 'pane_not_found', 'That pane no longer exists');
+  await herdr(['workspace', 'rename', pane.workspace_id, name]);
+  stateCache = null;
+  return { ok: true, name };
 }
 
 // ---------------------------------------------------------------- assistant
@@ -509,6 +529,9 @@ async function route(req, res, ctx) {
     if (pathname === '/api/files' && req.method === 'GET') {
       if (!cfg.filesDir) throw new HttpError(404, 'files_off', 'No files folder is set up');
       return sendJson(res, 200, { files: await listFiles(cfg.filesDir) });
+    }
+    if (pathname === '/api/rename' && req.method === 'POST') {
+      return sendJson(res, 200, await renameWorkspace(await readJson(req, 4096)));
     }
     if (pathname === '/api/assistant' && req.method === 'POST') {
       return sendJson(res, 200, await openAssistant());

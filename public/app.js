@@ -266,11 +266,13 @@
       { label: 'herdr', seq: '\x00', name: 'herdr prefix key: the next key is a herdr command' },
     ],
   ];
-  // A third row, only for what this tailherdr has set up (see the state).
+  // A third row: what this tailherdr has set up (see the state), and a new
+  // name for the workspace in front.
   function extraKeys() {
     const row = [];
     if (state.files) row.push({ label: 'files', action: 'files' });
     if (state.assistant) row.push({ label: 'assistant', action: 'assistant', tone: 'assistant', name: state.assistant.pane_id ? 'Go to the assistant' : 'Start the assistant' });
+    row.push({ label: 'rename', action: 'rename', name: 'Rename this workspace' });
     return row;
   }
   let moreOpen = false;
@@ -288,7 +290,8 @@
     }
     if (key.action === 'more') return setMore(!moreOpen);
     // These take the screen or the keyboard, so the sheet gets out of the way.
-    if (['keyboard', 'copy', 'paste', 'files', 'assistant'].includes(key.action)) moreOpen = false;
+    if (['keyboard', 'copy', 'paste', 'files', 'assistant', 'rename'].includes(key.action)) moreOpen = false;
+    if (key.action === 'rename') return renderKeys(), renameWorkspace();
     if (key.action === 'files') return renderKeys(), openFiles();
     if (key.action === 'assistant') return renderKeys(), openAssistant();
     if (key.action === 'keyboard') return setKeyboard(!keyboardOn);
@@ -1428,6 +1431,21 @@
   // is not running.
 
   let assistantBusy = false;
+
+  // The workspace's name is the one in the composer's hint, and the one a
+  // voice call says and listens for.
+  async function renameWorkspace() {
+    const target = currentTarget();
+    if (!target) return toast('No pane focused', true);
+    const name = window.prompt('Name for this workspace', target.workspace);
+    if (name === null || !name.trim() || name.trim() === target.workspace) return;
+    try {
+      await api('POST', 'api/rename', { pane_id: target.pane_id, name });
+      await refreshState();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
 
   async function openAssistant() {
     if (assistantBusy) return;
