@@ -578,11 +578,32 @@
     return state.panes.find((p) => p.pane_id === state.focused_pane_id) || null;
   }
 
+  // herdr calls an agent "done" only until its tab is looked at, so the agent
+  // in front of you would never be shown as done: it goes from working
+  // straight to idle, and one that finished unseen turns idle the moment focus
+  // reaches it. The page keeps "done" for it: an agent that finished while it
+  // had focus, or was done when focus came to it, stays done here until focus
+  // leaves it or it starts working again.
+  let finishedPane = null;
+  const statusBefore = new Map();
+  function noteFinished() {
+    const target = currentTarget();
+    if (!target || target.pane_id !== finishedPane) finishedPane = null;
+    if (target) {
+      const before = statusBefore.get(target.pane_id);
+      if (target.status !== 'idle') finishedPane = null;
+      else if (before === 'working' || before === 'done') finishedPane = target.pane_id;
+    }
+    statusBefore.clear();
+    for (const p of state.panes) statusBefore.set(p.pane_id, p.status);
+  }
+
   function renderTarget() {
     const target = currentTarget();
     text.placeholder = target ? paneName(target) : stateError || 'No pane focused';
     // The line of light above the keys takes the colour of this state.
-    document.documentElement.dataset.agent = (target && target.status) || '';
+    const finished = target && target.pane_id === finishedPane && target.status === 'idle';
+    document.documentElement.dataset.agent = finished ? 'done' : (target && target.status) || '';
     updateSend();
   }
 
@@ -606,6 +627,7 @@
     try {
       state = await api('GET', 'api/state');
       stateError = '';
+      noteFinished();
       const focus = state.focused_pane_id;
       if (shownFocus === undefined || Date.now() - lastTermInput < 4000) {
         shownFocus = focus;
@@ -1567,6 +1589,11 @@
       updateSend();
     }
   }
+
+  // A draft wraps differently once the field has taken the call button's place.
+  $('call').addEventListener('transitionend', (ev) => {
+    if (ev.propertyName === 'margin-left') autosize();
+  });
 
   text.value = store.get('draft', '');
   text.addEventListener('focus', () => {

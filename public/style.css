@@ -308,11 +308,14 @@ html[data-agent="working"] #keys::after { opacity: 1; animation: glow-sweep 2.2s
   border-radius: 999px;
   color: #f2f5f9;
   background: var(--glass);
-  -webkit-backdrop-filter: blur(10px) saturate(190%);
-  backdrop-filter: blur(10px) saturate(190%);
   box-shadow: var(--glass-edge);
   transition: transform 0.2s var(--spring), background 0.15s;
 }
+/* The keys over the glow take its colour from the variable itself, not from a
+   backdrop filter: Safari keeps a filtered backdrop after the glow behind it
+   has changed, which left the keys green when the line had gone back to grey. */
+#keys button,
+#selbar button { background: var(--glass), color-mix(in srgb, var(--glow) 13%, transparent); }
 #keys button:active,
 #keys-more button:active,
 #selbar button:active,
@@ -366,7 +369,7 @@ html[data-agent="working"] #keys::after { opacity: 1; animation: glow-sweep 2.2s
    a row wraps. */
 #keys-more div { display: flex; flex-wrap: wrap; gap: 5px; }
 /* A blur inside a blur costs more than it shows. */
-#keys-more button { flex: 1 0 auto; min-width: 40px; max-width: none; padding: 0 5px; -webkit-backdrop-filter: none; backdrop-filter: none; }
+#keys-more button { flex: 1 0 auto; min-width: 40px; max-width: none; padding: 0 5px; }
 /* The assistant is somewhere to go, not a key: it has its own colour. */
 #keys-more button[data-tone="assistant"] {
   color: var(--assistant);
@@ -527,6 +530,11 @@ body:not(.composing) #text {
 }
 
 #call[hidden] { display: none; }
+
+/* While you write, the field takes the call button's place: the button stays
+   where it is and fades, and the field grows under it. */
+#call { transition: margin-left 0.25s ease, opacity 0.2s, visibility 0.2s, transform 0.2s var(--spring); }
+body.composing #call { margin-left: -48px; opacity: 0; visibility: hidden; }
 
 /* ---- call bar */
 

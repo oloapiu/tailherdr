@@ -17,7 +17,8 @@ client, and adds four things a phone needs:
   on the terminal scrolls.
 - **A line of light for the agent's state.** The line above the keys takes the
   colour of the focused agent: amber and moving while it works, pulsing red
-  when it waits for you, green when it is done.
+  when it waits for you, green once it has finished, until you move to another
+  agent or give it something new.
 - **Copy, paste and links.** Hold a finger on the terminal to freeze the screen
   as ordinary text you can select and copy; `paste` types the phone's clipboard
   into the terminal; tapping a web address offers to open it.
@@ -81,7 +82,9 @@ a full-screen app.
   switching does not move the phone.
 - While you write, the key strip hides and the terminal keeps its size, with the
   keyboard covering its top rows. Tap or drag the terminal to put the keyboard
-  away and read; the draft stays in the composer. Sending does the same.
+  away and read; the draft stays in the composer. Sending does the same. With
+  voice set up, the field also takes the call button's place while you write,
+  and gives it back afterwards.
 - Prompts to an agent are submitted with `herdr agent prompt`, which refuses if
   the agent is waiting at an approval dialog. Answer the dialog in the terminal
   (arrows and `⏎` on the key strip) and send again.
