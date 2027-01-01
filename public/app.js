@@ -476,13 +476,35 @@
   let fitTimer = 0;
   let unpinTimer = 0;
   let lastWidth = window.innerWidth;
+  let tallBack = null; // the size to go back to after a tall moment (see setTall)
+  let tallTimer = 0;
 
   function fitNow() {
     clearTimeout(fitTimer);
-    if (pinnedHeight) return;
+    if (pinnedHeight || tallBack) return;
     try {
       fit.fit();
     } catch {}
+  }
+
+  // While the call's voice reads an agent, the terminal is tall for a moment:
+  // a full-screen agent then draws its whole reply, which the voice reads off
+  // the screen. A cover hides the terminal until it is back to its size.
+  function setTall(rows) {
+    clearTimeout(tallTimer);
+    if (rows && !tallBack) {
+      tallBack = { cols: term.cols, rows: term.rows };
+      $('term-wrap').classList.add('reading');
+      term.resize(term.cols, rows);
+      // Never left tall, whatever becomes of the call.
+      tallTimer = setTimeout(() => setTall(0), 4000);
+    } else if (!rows && tallBack) {
+      const back = tallBack;
+      tallBack = null;
+      term.resize(back.cols, back.rows);
+      scheduleFit();
+      setTimeout(() => tallBack || $('term-wrap').classList.remove('reading'), 250);
+    }
   }
 
   // The keyboard animates the viewport through many sizes; resize once at the end.
@@ -2028,6 +2050,7 @@
           }
           c.screen = d;
           c.busy = false;
+          setTall(d.tall || 0);
           // A countdown means the model is done: the buttons work at once.
           if (d.draft && d.draft.countdown) {
             clearTimeout(c.thinkTimer);
@@ -2264,6 +2287,7 @@
     callAudio.srcObject = null;
     callbar.hidden = true;
     setTouchLock(false);
+    setTall(0);
     document.body.classList.remove('calling');
     $('call-actions').textContent = '';
     $('call-card').hidden = true;

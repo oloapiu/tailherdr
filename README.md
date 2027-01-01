@@ -270,7 +270,7 @@ To turn voice off again, remove the `TAILHERDR_VOICE_URL` line from
 | `TAILHERDR_VOICE_LOG_UNHEARD` | `1` writes what it heard on hold to the service's log at debug level, to find such spellings. Leave it off otherwise. |
 | `TAILHERDR_VOICE_MEMORY` | `on` gives it a memory file (see above), or give a path of your own. Off by default. |
 | `TAILHERDR_VOICE_AGENT_NOTE` | The note put in front of every message it sends (see below). Empty sends none. |
-| `TAILHERDR_VOICE_READ_LINES` | How many lines of an agent's output it reads (default 120). |
+| `TAILHERDR_VOICE_READ_LINES` | How many rows the terminal gets for the moment an agent is read, which is how much of its output the voice sees (default 300, at most 1000). |
 | `TAILHERDR_VOICE_SESSION`, `TAILHERDR_VOICE_HERDR` | herdr session and program, if not the ones tailherdr uses. |
 
 ### Good to know about calls

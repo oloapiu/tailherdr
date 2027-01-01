@@ -56,7 +56,7 @@ class Config:
     # herdr. Unset, these follow tailherdr's own TAILHERDR_HERDR_BIN and TAILHERDR_SESSION.
     herdr_bin: str = "herdr"
     herdr_session: str = ""
-    read_lines: int = 120
+    read_lines: int = 300
     # Speak up, unasked, when an agent finishes or needs a decision.
     announce: bool = True
     # Empty: messages go out as spoken, with nothing in front.

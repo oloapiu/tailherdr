@@ -51,6 +51,9 @@ HOLD_QUIET_SECS = 30.0
 # user's turn can end on a pause for thought; speaking again within this time
 # stops the send, and the message waits like any other draft.
 AUTO_SEND_SECS = 2.0
+# Reading an agent: how often, and how many times, to look whether the page's terminal has grown.
+TALL_STEP_SECS = 0.05
+TALL_WAITS = 10
 
 # After declining a question, how long to wait for the agent to take a message.
 DECLINE_WAIT_SECS = 4.0
@@ -168,6 +171,7 @@ class Session:
         # Set by the user on the page: a draft is sent without asking.
         self.auto_send = False
         self._counting = False
+        self._tall = False
         # Called whenever `screen` would give something else.
         self.on_change = lambda: None
         # Told the pane a message went to, so its answer is watched for.
@@ -190,6 +194,8 @@ class Session:
             }
             if draft
             else None,
+            # Rows the page's terminal should have while an agent is being read, or None.
+            "tall": self._cfg.read_lines if self._tall else None,
             "question": {
                 "agent": dialog.agent,
                 "pane_id": dialog.pane_id,
@@ -199,6 +205,35 @@ class Session:
             if dialog
             else None,
         }
+
+    async def read(self, agent: herdr.Agent) -> str:
+        """An agent's terminal, read while the page keeps its terminal tall.
+
+        A full-screen agent draws as many rows as the terminal has, so for the
+        moment of the read the page asks for many: the whole reply is then on
+        the screen. Without a page that does this, what fits now is read."""
+        rows = await herdr.pane_rows(self._cfg, agent)
+        self._tall = True
+        self.on_change()
+        try:
+            grew = False
+            for _ in range(TALL_WAITS):
+                await asyncio.sleep(TALL_STEP_SECS)
+                if await herdr.pane_rows(self._cfg, agent) > rows:
+                    grew = True
+                    break
+            text = await herdr.read_agent(self._cfg, agent)
+            # The agent redraws a little after its terminal grew: read until it holds still.
+            for _ in range(TALL_WAITS if grew else 0):
+                await asyncio.sleep(TALL_STEP_SECS)
+                again = await herdr.read_agent(self._cfg, agent)
+                if again == text:
+                    break
+                text = again
+            return text
+        finally:
+            self._tall = False
+            self.on_change()
 
     def _set(self, *, draft=..., dialog=..., focus=...) -> None:
         before = self.screen()
@@ -392,7 +427,7 @@ class Session:
         self._set(dialog=None)
         if dialog is None:
             raise Refused(f"{agent.name} is waiting on something new. Read it again and tell the user what it asks.")
-        output = await herdr.read_agent(self._cfg, agent, self._cfg.read_lines)
+        output = await herdr.read_agent(self._cfg, agent)
         if parse_dialog(output) != dialog.options or dialog_text(output) != dialog.shown:
             raise Refused(f"What {agent.name} asks has changed. Read it again and tell the user.")
         labels = "; ".join(f"{n}: {label}" for n, label in dialog.options)

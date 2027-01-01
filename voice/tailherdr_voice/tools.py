@@ -27,7 +27,7 @@ from .session import AUTO_SEND_SECS, Dialog, Draft, Refused, Session, clean_prom
 
 # What a model reads of a pane is capped: long output is slow to process and
 # mostly noise for a spoken answer.
-MAX_READ_CHARS = 12_000
+MAX_READ_CHARS = 24_000
 
 # How every tool that takes an agent describes it.
 AGENT = (
@@ -211,7 +211,7 @@ def register(llm, cfg: Config, session: Session, watch=None, attention=None, mem
             if agent is None:
                 await params.result_callback({"error": session.unknown(agents, said)})
                 return
-            text = await herdr.read_agent(cfg, agent, cfg.read_lines)
+            text = await session.read(agent)
             if watch is not None:
                 watch.looked(agent.pane_id)
         except herdr.HerdrError as err:

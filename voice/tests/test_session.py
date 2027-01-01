@@ -85,7 +85,7 @@ def world(monkeypatch):
     async def list_agents(_cfg):
         return state["agents"]
 
-    async def read_agent(_cfg, _agent, _lines):
+    async def read_agent(_cfg, _agent):
         return state["output"]
 
     async def send_prompt(_cfg, agent, text):
@@ -420,3 +420,51 @@ def test_a_dropped_or_sent_draft_no_longer_counts(world):
     s.count_down()
     assert "Sent to webshop: Add a coupon field." in run(s.send(unheard=True))
     assert not s.counting(DRAFT) and world["sent"]
+
+
+def tall_read(monkeypatch, rows_seen, screens):
+    """Runs Session.read against a herdr that reports these pane heights and screens, in order."""
+    monkeypatch.setattr(session, "TALL_STEP_SECS", 0)
+    shown = []
+
+    async def pane_rows(cfg, a):
+        return rows_seen.pop(0) if len(rows_seen) > 1 else rows_seen[0]
+
+    async def read_agent(cfg, a):
+        return screens.pop(0) if len(screens) > 1 else screens[0]
+
+    monkeypatch.setattr(herdr, "pane_rows", pane_rows)
+    monkeypatch.setattr(herdr, "read_agent", read_agent)
+    s = Session(Config())
+    s.on_change = lambda: shown.append(s.screen()["tall"])
+    text = asyncio.run(s.read(Agent("notes", "w2:p1", "claude", "idle", "notes", "/tmp/notes")))
+    return text, shown
+
+
+def test_an_agent_is_read_once_the_page_has_made_its_terminal_tall(monkeypatch):
+    text, shown = tall_read(monkeypatch, [26, 26, 300], ["half drawn", "the whole reply", "the whole reply"])
+    assert text == "the whole reply"
+    assert shown == [Config().read_lines, None]  # the page is asked for a tall terminal, then released
+
+
+def test_without_a_page_that_goes_tall_the_screen_is_read_as_it_is(monkeypatch):
+    text, shown = tall_read(monkeypatch, [26], ["what fits now"])
+    assert text == "what fits now"
+    assert shown == [Config().read_lines, None]
+
+
+def test_the_page_is_released_even_when_herdr_fails(monkeypatch):
+    monkeypatch.setattr(session, "TALL_STEP_SECS", 0)
+
+    async def pane_rows(cfg, a):
+        return 26
+
+    async def read_agent(cfg, a):
+        raise herdr.HerdrError("pane_not_found", "gone")
+
+    monkeypatch.setattr(herdr, "pane_rows", pane_rows)
+    monkeypatch.setattr(herdr, "read_agent", read_agent)
+    s = Session(Config())
+    with pytest.raises(herdr.HerdrError):
+        asyncio.run(s.read(Agent("notes", "w2:p1", "claude", "idle", "notes", "/tmp/notes")))
+    assert s.screen()["tall"] is None

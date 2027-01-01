@@ -146,9 +146,18 @@ SCROLLED_UP = "Jump to bottom (ctrl+end)"
 CTRL_END = "\x1b[1;5F"
 
 
-async def read_agent(cfg: Config, agent: Agent, lines: int) -> str:
-    """The last `lines` lines an agent printed, as plain text."""
-    read = ["pane", "read", agent.pane_id, "--source", "recent-unwrapped", "--lines", str(lines), "--format", "text"]
+async def pane_rows(cfg: Config, agent: Agent) -> int:
+    """How many rows of an agent's terminal are on screen."""
+    got = await run(cfg, ["pane", "get", agent.pane_id]) or {}
+    return int((got.get("pane") or {}).get("scroll", {}).get("viewport_rows") or 0)
+
+
+async def read_agent(cfg: Config, agent: Agent) -> str:
+    """What an agent's terminal shows, as plain text.
+
+    Only the screen is read. An agent that runs full-screen keeps its history
+    to itself, and herdr can only get at it by scrolling the agent's view."""
+    read = ["pane", "read", agent.pane_id, "--source", "visible", "--format", "text"]
     out = await run(cfg, read, text=True)
     if SCROLLED_UP in out:
         await run(cfg, ["pane", "send-text", agent.pane_id, CTRL_END], text=True)

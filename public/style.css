@@ -121,6 +121,28 @@ button {
 #term .xterm { height: 100%; }
 #term .xterm-viewport { overflow: hidden !important; }
 
+/* The terminal is tall for a moment while the call's voice reads an agent
+   (setTall in app.js): frosted glass hides it, with a band of the status colour. */
+#term-wrap.reading::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
+
+#term-wrap.reading::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 30%;
+  z-index: 4;
+  background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--glow) 32%, transparent), transparent);
+  animation: glow-rise 0.9s linear infinite;
+}
+
 #overlay {
   position: absolute;
   inset: 0;
@@ -295,6 +317,7 @@ html[data-agent="blocked"] body.composing #composer::before { animation: glow-th
 html[data-agent="working"] #keys::after { opacity: 1; animation: glow-sweep 2.2s ease-in-out infinite alternate; }
 @keyframes glow-throb { 50% { opacity: 0.35; } }
 @keyframes glow-sweep { from { transform: translateX(-60%); } to { transform: translateX(320%); } }
+@keyframes glow-rise { from { transform: translateY(334%); } to { transform: translateY(-100%); } }
 
 /* Every key and button of the strips is a pill of glass. */
 #keys button,

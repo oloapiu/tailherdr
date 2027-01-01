@@ -44,7 +44,7 @@ def test_a_scrolled_view_is_brought_back_before_it_is_read(monkeypatch):
         return screens.pop(0) if args[1] == "read" else ""
 
     monkeypatch.setattr(herdr, "run", run)
-    out = asyncio.run(herdr.read_agent(Config(), agent("webshop"), 40))
+    out = asyncio.run(herdr.read_agent(Config(), agent("webshop")))
     assert out == "the latest reply\n❯"
     assert calls == [["pane", "read"], ["pane", "send-text", herdr.CTRL_END], ["pane", "read"]]
 
@@ -62,5 +62,22 @@ def test_a_view_at_the_bottom_is_read_once_and_gets_no_key(monkeypatch):
         return "the latest reply\n❯"
 
     monkeypatch.setattr(herdr, "run", run)
-    assert asyncio.run(herdr.read_agent(Config(), agent("webshop"), 40)) == "the latest reply\n❯"
+    assert asyncio.run(herdr.read_agent(Config(), agent("webshop"))) == "the latest reply\n❯"
     assert calls == ["read"]
+
+
+def test_only_the_screen_is_read_so_the_agent_is_never_scrolled(monkeypatch):
+    import asyncio
+
+    from tailherdr_voice import herdr
+    from tailherdr_voice.config import Config
+
+    calls = []
+
+    async def run(cfg, args, *, text=False):
+        calls.append(args)
+        return "the latest reply\n❯"
+
+    monkeypatch.setattr(herdr, "run", run)
+    asyncio.run(herdr.read_agent(Config(), agent("webshop")))
+    assert calls[0][calls[0].index("--source") + 1] == "visible" and "--lines" not in calls[0]

@@ -730,7 +730,7 @@ async function attach(ws, query) {
     term = pty.spawn(cfg.herdr, sessionArgs, {
       name: 'xterm-256color',
       cols: clampInt(query.get('cols'), 10, 500, 80),
-      rows: clampInt(query.get('rows'), 5, 300, 24),
+      rows: clampInt(query.get('rows'), 5, 1000, 24),
       cwd: process.env.HOME || '/',
       env: childEnv({ TERM: 'xterm-256color', COLORTERM: 'truecolor' }),
       encoding: null,
@@ -782,7 +782,7 @@ async function attach(ws, query) {
       term.write(msg.binary ? Buffer.from(msg.data, 'binary') : msg.data);
     } else if (msg.type === 'resize') {
       try {
-        term.resize(clampInt(msg.cols, 10, 500, 80), clampInt(msg.rows, 5, 300, 24));
+        term.resize(clampInt(msg.cols, 10, 500, 80), clampInt(msg.rows, 5, 1000, 24));
       } catch {}
     } else if (msg.type === 'ping') {
       ws.send(JSON.stringify({ type: 'pong' }));
