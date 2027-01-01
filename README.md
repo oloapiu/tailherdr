@@ -328,6 +328,39 @@ TAILHERDR_FILES_DIR=~/tailherdr-files
   work, but they cannot load anything from elsewhere or make requests.
 - tailherdr only reads the folder. It never writes to it or clears it.
 
+## Notifications (optional)
+
+The phone can tell you when an agent needs you, without the page being open.
+
+```sh
+# in ~/.config/tailherdr/env, then: systemctl --user restart tailherdr
+TAILHERDR_PUSH=on
+```
+
+- **On the phone:** open tailherdr from its Home Screen icon, then `⋯` and
+  `notify`. The phone asks for permission once, and a test notification
+  follows. The same key turns them off again. Each device subscribes by itself.
+- **What is sent:** the workspace's name and one line. "Waiting for you" when
+  an agent stops at a prompt with fixed choices, such as a permission request.
+  "Finished after 12 min" when an agent stops after working for a minute or
+  more. Nothing from the terminal is ever in a notification.
+- **A tap** opens tailherdr on that agent.
+- **Not for what you are looking at:** a device that has the page in view on
+  that agent is not notified about it. It is told about the other agents.
+- **Where it works:** Safari and Home Screen apps from iOS and iPadOS 18.4, and
+  Safari on macOS 15.5, which show such a notification by themselves. Other
+  browsers are not offered the key.
+- **What leaves the computer:** each notification is posted to the phone
+  maker's push service (for an iPhone, Apple's), encrypted so that only the
+  phone can read it. No account or key from Apple is needed; tailherdr makes
+  its own key on first start and keeps it, with the subscribed devices, in
+  `~/.config/tailherdr/push.json`. The push service is also given a contact
+  address for the sender, by default this project's page.
+- herdr decides what "waiting" and "finished" mean. An agent that stops to ask
+  a question counts as finished for it, so that arrives as "Finished", or not
+  at all after less than a minute of work.
+- The computer has to be awake and online to send anything.
+
 ## An assistant (optional)
 
 One agent session for what is not about a code repository: your mail, your
@@ -374,6 +407,9 @@ TAILHERDR_ASSISTANT_ARGS=--permission-mode auto
 | `TAILHERDR_MAX_UPLOAD_MB` | Largest accepted image (default 25). |
 | `TAILHERDR_KEEP_AWAKE` | `1` keeps the computer from sleeping while an agent is working or a call is open. |
 | `TAILHERDR_FILES_DIR` | A folder whose files the page lists and shows (see Files). Unset, there is no `files` button. |
+| `TAILHERDR_PUSH` | `on` offers notifications (see Notifications). Unset, there is no `notify` button. |
+| `TAILHERDR_PUSH_FILE` | Where the key and the subscribed devices are kept (default `~/.config/tailherdr/push.json`). |
+| `TAILHERDR_PUSH_CONTACT` | The contact address given to the push service, a `mailto:` or `https:` address (default this project's page). |
 | `TAILHERDR_ASSISTANT_DIR` | The assistant's folder (see An assistant). Unset, there is no `assistant` button. |
 | `TAILHERDR_ASSISTANT_ARGS` | Extra arguments for the agent started there, separated by spaces. |
 | `TAILHERDR_VOICE_URL` | Where the voice service listens, such as `http://127.0.0.1:7870`. Unset, there is no call button. `scripts/install-voice.sh` sets it. |

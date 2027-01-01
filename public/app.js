@@ -272,6 +272,7 @@
     const row = [];
     if (state.files) row.push({ label: 'files', action: 'files' });
     if (state.assistant) row.push({ label: 'assistant', action: 'assistant', tone: 'assistant', name: state.assistant.pane_id ? 'Go to the assistant' : 'Start the assistant' });
+    if (canPush()) row.push({ label: 'notify', action: 'notify', name: pushId ? 'Turn notifications off' : 'Notify this device when an agent waits or finishes' });
     row.push({ label: 'rename', action: 'rename', name: 'Rename this workspace' });
     return row;
   }
@@ -290,7 +291,8 @@
     }
     if (key.action === 'more') return setMore(!moreOpen);
     // These take the screen or the keyboard, so the sheet gets out of the way.
-    if (['keyboard', 'copy', 'paste', 'files', 'assistant', 'rename'].includes(key.action)) moreOpen = false;
+    if (['keyboard', 'copy', 'paste', 'files', 'assistant', 'rename', 'notify'].includes(key.action)) moreOpen = false;
+    if (key.action === 'notify') return renderKeys(), toggleNotify();
     if (key.action === 'rename') return renderKeys(), renameWorkspace();
     if (key.action === 'files') return renderKeys(), openFiles();
     if (key.action === 'assistant') return renderKeys(), openAssistant();
@@ -328,9 +330,10 @@
     const on =
       (key.mod && sticky[key.mod]) ||
       (key.action === 'keyboard' && keyboardOn) ||
+      (key.action === 'notify' && pushId) ||
       (key.action === 'more' && (moreOpen || sticky.ctrl || sticky.alt));
     btn.classList.toggle('on', !!on);
-    if (key.mod || key.action === 'keyboard') btn.setAttribute('aria-pressed', String(!!on));
+    if (key.mod || key.action === 'keyboard' || key.action === 'notify') btn.setAttribute('aria-pressed', String(!!on));
     if (key.action === 'more') btn.setAttribute('aria-expanded', String(moreOpen));
     // Keep focus (and the phone keyboard) wherever it already is.
     btn.addEventListener('mousedown', (ev) => ev.preventDefault());
@@ -586,7 +589,7 @@
 
   // ------------------------------------------------------------ herdr state
 
-  let state = { focused_pane_id: null, focused_area: null, panes: [], files: false, assistant: null };
+  let state = { focused_pane_id: null, focused_area: null, panes: [], files: false, assistant: null, push: null };
   let stateError = '';
   let extrasShown = '';
   let lastActivity = 0;
@@ -647,9 +650,13 @@
   async function refreshState() {
     let moved = false;
     try {
-      state = await api('GET', 'api/state');
+      // A device that gets notifications says when its page is in view, so
+      // that it is not also notified of what it can see.
+      state = await api('GET', pushId && !document.hidden ? 'api/state?here=' + pushId : 'api/state');
       stateError = '';
       noteFinished();
+      pushResume();
+      openNotified();
       const focus = state.focused_pane_id;
       if (shownFocus === undefined || Date.now() - lastTermInput < 4000) {
         shownFocus = focus;
@@ -662,11 +669,11 @@
       }
     } catch (err) {
       // What is set up does not change because one request failed.
-      state = { focused_pane_id: null, focused_area: null, panes: [], files: state.files, assistant: state.assistant };
+      state = { focused_pane_id: null, focused_area: null, panes: [], files: state.files, assistant: state.assistant, push: state.push };
       stateError = err.message;
     }
     renderTarget();
-    const extras = JSON.stringify([state.files, state.assistant && !!state.assistant.pane_id]);
+    const extras = JSON.stringify([state.files, state.assistant && !!state.assistant.pane_id, !!state.push]);
     if (extras !== extrasShown) {
       extrasShown = extras;
       renderKeys();
@@ -676,6 +683,80 @@
     // taking the size away from someone typing at the computer.
     if (!moved && Date.now() - lastActivity < 4000) claimSize();
     return moved;
+  }
+
+  // ------------------------------------------------------------ notifications
+
+  // Optional (see the server's settings): this device is told, through its
+  // push service, when an agent starts waiting or finishes. Offered where the
+  // page itself can subscribe, which is Safari and Home Screen apps from iOS
+  // 18.4: there the phone shows the notification without code of this page.
+  let pushId = null; // set while this device is subscribed
+  let pushResumed = false;
+  const canPush = () => !!state.push && 'pushManager' in window && 'Notification' in window;
+
+  const keyBytes = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  const keyText = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+  async function pushRegister(sub) {
+    const res = await api('POST', 'api/push/on', { subscription: sub.toJSON(), path: new URL('.', location.href).pathname });
+    pushId = res.id;
+    return res;
+  }
+
+  // Once per page load: a device that subscribed earlier says so again. A
+  // subscription made for another server key is of no use and is dropped.
+  async function pushResume() {
+    if (pushResumed || !canPush()) return;
+    pushResumed = true;
+    try {
+      const sub = await window.pushManager.getSubscription();
+      if (!sub) return;
+      const made = sub.options && sub.options.applicationServerKey;
+      if (made && keyText(made) !== state.push) return void (await sub.unsubscribe());
+      await pushRegister(sub);
+      renderKeys();
+    } catch {}
+  }
+
+  async function toggleNotify() {
+    // Asked before anything else: a phone only lets a tap ask this.
+    const allowed = pushId ? null : Notification.requestPermission();
+    try {
+      if (pushId) {
+        const sub = await window.pushManager.getSubscription();
+        if (sub) {
+          await api('POST', 'api/push/off', { endpoint: sub.endpoint }).catch(() => {});
+          await sub.unsubscribe();
+        }
+        pushId = null;
+        toast('Notifications off');
+      } else {
+        if ((await allowed) !== 'granted') throw new Error('Notifications are not allowed for this app');
+        const sub = await window.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(state.push) });
+        const res = await pushRegister(sub);
+        if (res.test === undefined || (res.test >= 200 && res.test < 300)) toast('Notifications on. A test is on its way.');
+        else toast(`Subscribed, but the test was not accepted (${res.test || 'no answer'})`, true);
+      }
+    } catch (err) {
+      toast(err.message || 'Could not set up notifications', true);
+    }
+    renderKeys();
+  }
+
+  // A tap on a notification opens the page with the agent it was about.
+  let notifiedPane = new URLSearchParams(location.search).get('pane');
+  if (notifiedPane !== null) history.replaceState(null, '', location.pathname);
+
+  function openNotified() {
+    const id = notifiedPane;
+    if (id === null) return;
+    notifiedPane = null;
+    if (id === state.focused_pane_id || !state.panes.some((p) => p.pane_id === id && p.agent)) return;
+    // Not this page's own doing as far as the terminal knows: re-attach.
+    api('POST', 'api/focus', { pane_id: id })
+      .then(() => ((lastTermInput = 0), refreshState()))
+      .catch(() => {});
   }
 
   function noteActivity() {

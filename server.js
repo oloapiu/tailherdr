@@ -15,6 +15,8 @@ const { createKeeper } = require('./lib/awake');
 const { listFiles, resolveFile, fileHeaders, streamFile } = require('./lib/files');
 const { prepareFolder, locate } = require('./lib/assistant');
 const { pageFile } = require('./lib/pagefiles');
+const push = require('./lib/push');
+const { createWatcher, wording } = require('./lib/watch');
 
 let cfg;
 try {
@@ -111,6 +113,8 @@ function getState({ fresh = false } = {}) {
       // Optional extras, for the page to offer or leave out.
       files: !!cfg.filesDir,
       assistant: assistant ? { pane_id: assistant.agent, shell_pane_id: assistant.shell } : null,
+      // The key a device subscribes to notifications with, or null.
+      push: pushStore ? pushStore.publicKey : null,
     };
   });
   stateCache = { at: now, promise };
@@ -241,6 +245,90 @@ async function focusAgent(body) {
     stateCache = null;
   }
   return { ok: true, pane_id: pane.pane_id };
+}
+
+// ---------------------------------------------------------- notifications
+
+// Optional. A device that asked for it is told, through its push service,
+// when an agent starts waiting for an answer or finishes after working for a
+// while (see lib/watch.js). The message is encrypted for that device; it
+// carries the workspace's name and one short line, never terminal content.
+const pushStore = cfg.pushFile ? push.openStore(cfg.pushFile) : null;
+// When each device last had the page in view. A device looking at an agent
+// is not told about that agent; HERE_MS is how long it gets to show it is
+// looking, a little over two of the page's own checks.
+const lastHere = new Map();
+const HERE_MS = 6000;
+const PUSH_CHECK_MS = 10000;
+
+async function pushSend(device, title, body, paneId) {
+  const navigate = `https://${cfg.host}${device.where}${paneId ? '?pane=' + encodeURIComponent(paneId) : ''}`;
+  let status = 0;
+  try {
+    status = await push.send(device, push.notification(title.slice(0, 60), body, navigate), { key: pushStore.key, contact: cfg.pushContact });
+  } catch (err) {
+    log(`push: could not reach the push service (${err.name})`);
+    return 0;
+  }
+  if (status === 404 || status === 410) {
+    pushStore.remove(device.id);
+    log('push: a device has unsubscribed, forgotten');
+  } else if (status < 200 || status > 299) {
+    log(`push: the push service answered ${status}`);
+  }
+  return status;
+}
+
+async function pushOn(body) {
+  if (!pushStore) throw new HttpError(404, 'push_off', 'Notifications are not set up');
+  const sub = push.cleanSubscription(body && body.subscription);
+  if (!sub) throw new HttpError(400, 'bad_request', 'That is not a push subscription');
+  // The path the page is served under, for the address a tap opens.
+  const where = typeof body.path === 'string' && /^\/[A-Za-z0-9_\-/]{0,200}$/.test(body.path) ? body.path : '/';
+  const { id, added } = pushStore.add(sub, where);
+  lastHere.set(id, Date.now());
+  if (!added) return { ok: true, id };
+  log('push: a device subscribed');
+  // Said at once, so that a setup that does not work shows now and not when
+  // an agent is waiting.
+  return { ok: true, id, test: await pushSend({ id, ...sub, where }, 'tailherdr', 'Notifications are on') };
+}
+
+function pushOff(body) {
+  if (!pushStore) throw new HttpError(404, 'push_off', 'Notifications are not set up');
+  if (!body || typeof body.endpoint !== 'string') throw new HttpError(400, 'bad_request', 'endpoint is required');
+  if (pushStore.remove(body.endpoint)) log('push: a device unsubscribed');
+  return { ok: true };
+}
+
+if (pushStore) {
+  let look = createWatcher();
+  const check = async () => {
+    // Nobody to tell: start from scratch when somebody subscribes.
+    if (!pushStore.devices().length) return void (look = createWatcher());
+    let state;
+    try {
+      state = await getState();
+    } catch {
+      return;
+    }
+    for (const event of look(state.panes, Date.now())) {
+      const at = Date.now();
+      const inFront = event.pane.pane_id === state.focused_pane_id;
+      setTimeout(() => {
+        // The page shows the agent in front: a device that had it in view
+        // since then has seen this for itself.
+        const devices = pushStore.devices();
+        const tell = devices.filter((d) => !(inFront && (lastHere.get(d.id) || 0) > at));
+        log(`push: an agent ${event.kind === 'waiting' ? 'is waiting' : 'finished'}, telling ${tell.length} of ${devices.length} device(s)`);
+        const { title, body } = wording(event);
+        for (const device of tell) pushSend(device, title, body, event.pane.pane_id);
+      }, HERE_MS).unref();
+    }
+  };
+  setInterval(check, PUSH_CHECK_MS).unref();
+  check();
+  log(`push: on, ${pushStore.devices().length} device(s)`);
 }
 
 // A workspace's name is what the page shows for its panes and what a voice
@@ -502,7 +590,16 @@ async function route(req, res, ctx) {
     if (!guard.sameOrigin(req)) throw new HttpError(403, 'cross_origin', 'Cross-origin request refused');
 
     if (pathname === '/api/state' && req.method === 'GET') {
+      // A subscribed device says so while its page is in view.
+      const here = ctx.query.get('here');
+      if (here && pushStore && pushStore.devices().some((d) => d.id === here)) lastHere.set(here, Date.now());
       return sendJson(res, 200, await getState());
+    }
+    if (pathname === '/api/push/on' && req.method === 'POST') {
+      return sendJson(res, 200, await pushOn(await readJson(req, 8192)));
+    }
+    if (pathname === '/api/push/off' && req.method === 'POST') {
+      return sendJson(res, 200, pushOff(await readJson(req, 8192)));
     }
     if (pathname === '/api/read' && req.method === 'GET') {
       return sendJson(res, 200, await readPane(ctx.query.get('pane_id')));

@@ -11,6 +11,19 @@ test('voice is off unless a voice service is named', () => {
   assert.strictEqual(loadConfig({ ...base, TAILHERDR_VOICE_URL: 'http://127.0.0.1:7870/' }).voiceUrl, 'http://127.0.0.1:7870');
 });
 
+test('notifications are off unless switched on, and need a contact a push service accepts', () => {
+  assert.strictEqual(loadConfig(base).pushFile, '');
+  assert.strictEqual(loadConfig({ ...base, TAILHERDR_PUSH_FILE: '/tmp/x.json' }).pushFile, '');
+  const on = loadConfig({ ...base, TAILHERDR_PUSH: 'on' });
+  assert.match(on.pushFile, /\.config\/tailherdr\/push\.json$/);
+  assert.match(on.pushContact, /^https:\/\//);
+  assert.strictEqual(loadConfig({ ...base, TAILHERDR_PUSH: '1', TAILHERDR_PUSH_FILE: '/tmp/x.json' }).pushFile, '/tmp/x.json');
+  assert.strictEqual(loadConfig({ ...base, TAILHERDR_PUSH: 'on', TAILHERDR_PUSH_CONTACT: 'mailto:me@example.com' }).pushContact, 'mailto:me@example.com');
+  for (const bad of ['me@example.com', 'http://example.com', 'mailto: me@example.com']) {
+    assert.throws(() => loadConfig({ ...base, TAILHERDR_PUSH: 'on', TAILHERDR_PUSH_CONTACT: bad }), /TAILHERDR_PUSH_CONTACT/, bad);
+  }
+});
+
 test('a voice address that is not a plain origin is refused', () => {
   for (const bad of ['7870', 'ftp://127.0.0.1:7870', 'http://127.0.0.1:7870/api', 'http://user@127.0.0.1:7870', 'http://127.0.0.1:7870/?x=1']) {
     assert.throws(() => loadConfig({ ...base, TAILHERDR_VOICE_URL: bad }), /TAILHERDR_VOICE_URL/, bad);
