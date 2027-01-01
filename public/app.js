@@ -760,6 +760,8 @@
   }
 
   function noteActivity() {
+    // A touch on the locked screen is not somebody using the page.
+    if (!$('touchlock').hidden) return;
     lastActivity = Date.now();
     claimSize();
   }
@@ -1833,6 +1835,7 @@
     callbar.dataset.state = now;
     const screen = c.screen || {};
     $('call-state').textContent = CALL_STATES[now];
+    $('touchlock-state').textContent = CALL_STATES[now];
     // With a service that can go on hold, a tap here wakes it or holds it.
     $('call-status').classList.toggle('tappable', typeof screen.awake === 'boolean' && c.ready && !c.lost);
     const waiting = screen.draft || screen.question;
@@ -2235,6 +2238,7 @@
     if (c.wake) c.wake.release().catch(() => {});
     callAudio.srcObject = null;
     callbar.hidden = true;
+    setTouchLock(false);
     document.body.classList.remove('calling');
     $('call-actions').textContent = '';
     $('call-card').hidden = true;
@@ -2244,6 +2248,45 @@
   $('call').addEventListener('mousedown', (ev) => ev.preventDefault());
   $('call').addEventListener('click', startCall);
   $('call-end').addEventListener('click', () => endCall());
+
+  // A call may run with the phone in a pocket and its screen on. The lock is
+  // a black cover that takes every touch; only sliding the knob to the end of
+  // its track takes it off. The phone's own gestures, such as the swipe that
+  // leaves the app, are out of a page's reach.
+  const touchlock = $('touchlock');
+  const knob = $('touchlock-knob');
+  let slide = null;
+
+  function setTouchLock(on) {
+    if (on === !touchlock.hidden) return;
+    // The keyboard goes away with whatever had it.
+    if (on && document.activeElement) document.activeElement.blur();
+    touchlock.hidden = !on;
+    slide = null;
+    knob.style.transform = '';
+  }
+  $('call-lock').addEventListener('click', () => setTouchLock(true));
+  for (const type of ['touchstart', 'touchmove', 'contextmenu']) {
+    touchlock.addEventListener(type, (ev) => ev.preventDefault(), { passive: false });
+  }
+  knob.addEventListener('pointerdown', (ev) => {
+    knob.setPointerCapture(ev.pointerId);
+    slide = { id: ev.pointerId, from: ev.clientX, by: 0, max: knob.parentElement.clientWidth - knob.offsetWidth - 8 };
+  });
+  knob.addEventListener('pointermove', (ev) => {
+    if (!slide || ev.pointerId !== slide.id) return;
+    slide.by = clamp(ev.clientX - slide.from, 0, slide.max);
+    knob.style.transform = `translateX(${slide.by}px)`;
+  });
+  for (const type of ['pointerup', 'pointercancel']) {
+    knob.addEventListener(type, (ev) => {
+      if (!slide || ev.pointerId !== slide.id) return;
+      const through = type === 'pointerup' && slide.by >= slide.max * 0.9;
+      slide = null;
+      knob.style.transform = '';
+      if (through) setTouchLock(false);
+    });
+  }
   // A tap on the state wakes a call that is on hold, or puts it on hold.
   function setAwake(awake) {
     const c = call;
