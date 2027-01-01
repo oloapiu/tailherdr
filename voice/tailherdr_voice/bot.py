@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
+from collections import deque
 
 from loguru import logger
 from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
@@ -70,8 +71,10 @@ VAD_STOP_SECS = 0.25
 # bar is 0.5, which closed the turn on a pause for thought.
 TURN_SURE = 0.75
 
-# How long a silence ends the user's turn when the turn model is not that sure.
-TURN_FALLBACK_SECS = 1.0
+# How long a silence ends the user's turn when the turn model is not that sure,
+# counted from its verdict. At one second, six in ten of the turns it closed
+# were followed by more words within three seconds: the model had been right.
+TURN_FALLBACK_SECS = 2.0
 
 # A turn that nothing else ended is over after this much silence. That is the
 # usual case for a short sentence that woke the call: its words arrive when
@@ -89,6 +92,21 @@ ATTENTION_TICK_SECS = 0.5
 # the start of a stream was heard right every time. So once the recognizer has
 # been quiet for this long after hearing something, it gets a new stream.
 FRESH_STREAM_AFTER_SECS = 3.0
+
+# Left to itself the recognizer ends a sentence after about 0.45 s of what it
+# hears as silence: at a pause for thought, or inside a word on a loudspeaker.
+# The rest then arrives as a fragment that it never finishes. So its own rule
+# is set this long (ms), and the stream is ended instead at the moment the
+# turn is judged complete (see `FlushingTurnStop`): the final text then comes
+# within about 20 ms, whole.
+RECOGNIZER_EOU_MS = 2500
+
+# A new recognizer stream starts with this much of the audio just heard. The
+# stream is ended a moment after a pause began, when the next word may already
+# be under way, and a stream that starts inside a word loses it ("is notes
+# done" came out as "Notes done"). No longer than the silence that always
+# comes before (`VAD_STOP_SECS`), or the word before the pause is heard twice.
+STREAM_LEAD_IN_SECS = 0.25
 
 _STT_MODULE = "pipecat.services.nvidia.stt"
 
@@ -115,6 +133,7 @@ class SureTurn(LocalSmartTurnAnalyzerV3):
     def _predict_endpoint(self, audio_array):
         result = super()._predict_endpoint(audio_array)
         result["prediction"] = 1 if result["probability"] > TURN_SURE else 0
+        logger.debug(f"Turn model: {result['probability']:.2f}")
         return result
 
 
@@ -131,6 +150,18 @@ class HeardSTT(NvidiaSTTService):
         self._log_unheard = log_unheard
         # When the recognizer last produced words in its current stream; None in a stream that has heard nothing yet.
         self._words_at: float | None = None
+        # The audio of the last moments, as (bytes) chunks: the lead-in of the next stream.
+        self._recent: deque[bytes] = deque()
+        self._recent_bytes = 0
+
+    async def run_stt(self, audio: bytes):
+        self._recent.append(audio)
+        self._recent_bytes += len(audio)
+        limit = int(STREAM_LEAD_IN_SECS * self.sample_rate) * 2  # 16-bit mono
+        while self._recent_bytes - len(self._recent[0]) >= limit:
+            self._recent_bytes -= len(self._recent.popleft())
+        async for frame in super().run_stt(audio):
+            yield frame
 
     async def fresh_stream_when_quiet(self) -> None:
         """Start a new recognizer stream once the current one has heard something and then gone quiet."""
@@ -141,6 +172,15 @@ class HeardSTT(NvidiaSTTService):
                 self._words_at = None
                 await self._fresh_stream()
 
+    async def flush(self) -> bool:
+        """Have the recognizer hand over, now, the final text of what it has
+        heard. False when it holds no unfinished words."""
+        if self._words_at is None:
+            return False
+        self._words_at = None
+        await self._fresh_stream()
+        return True
+
     async def _fresh_stream(self) -> None:
         """End the recognizer's stream and start another. Audio goes to the new
         one from this moment, so nothing is lost. The old stream ends by itself
@@ -149,14 +189,18 @@ class HeardSTT(NvidiaSTTService):
         old = self._audio_iterator
         if old is None or old.closed:
             return
-        self._audio_iterator = AudioChunkIterator(self.get_event_loop())
+        self._audio_iterator = fresh = AudioChunkIterator(self.get_event_loop())
+        for chunk in self._recent:
+            await fresh.put(chunk)
         await old.close()
         self._thread_task = self.create_task(self._thread_task_handler())
         logger.debug("Recognizer: fresh stream")
 
     async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM):
         if isinstance(frame, (TranscriptionFrame, InterimTranscriptionFrame)):
-            self._words_at = time.monotonic()
+            # Final text comes as a stream ends; only words still being heard count for the next restart.
+            if isinstance(frame, InterimTranscriptionFrame):
+                self._words_at = time.monotonic()
             text = self._attention.heard(frame.text)
             if text is None:
                 if self._log_unheard and isinstance(frame, TranscriptionFrame):
@@ -166,6 +210,34 @@ class HeardSTT(NvidiaSTTService):
             if isinstance(frame, TranscriptionFrame):
                 logger.debug(f"Heard: [{text}]")
         await super().push_frame(frame, direction)
+
+
+class FlushingTurnStop(TurnAnalyzerUserTurnStopStrategy):
+    """Ends the user's turn as Pipecat's strategy does, but asks the recognizer
+    for its final text the moment the turn is judged complete, instead of
+    waiting for the recognizer to end the sentence by its own rule."""
+
+    def __init__(self, flush, **kwargs):
+        super().__init__(**kwargs)
+        self._flush = flush
+        self._flushed = False
+
+    @property
+    def decision_scheduled(self) -> bool:
+        # After "not finished", the turn model's own silence rule ends the
+        # turn, and the last resort (`TURN_LAST_RESORT_SECS`) waits for it.
+        return self._turn_analyzer.speech_triggered
+
+    async def _discard_pending_end_of_turn(self):
+        self._flushed = False
+        await super()._discard_pending_end_of_turn()
+
+    async def _maybe_report_user_turn_stopped(self):
+        if self._turn_complete and not self._flushed:
+            self._flushed = True
+            if await self._flush():
+                return  # the final text arrives in a moment and brings us back here
+        await super()._maybe_report_user_turn_stopped()
 
 
 class TurnGate(FrameProcessor):
@@ -252,7 +324,8 @@ async def bot(runner_args: RunnerArguments) -> None:
         use_ssl=False,
         model_function_map={"function_id": "", "model_name": cfg.asr_model},
         settings=NvidiaSTTSettings(automatic_punctuation=True),
-        stop_history=320,
+        stop_history=-1,
+        stop_history_eou=RECOGNIZER_EOU_MS,
     )
 
     llm_settings = NvidiaLLMSettings(model=cfg.llm_model)
@@ -295,7 +368,8 @@ async def bot(runner_args: RunnerArguments) -> None:
                 # loudspeaker cancelled the reply that was being made.
                 start=[TranscriptionUserTurnStartStrategy()],
                 stop=[
-                    TurnAnalyzerUserTurnStopStrategy(
+                    FlushingTurnStop(
+                        stt.flush,
                         turn_analyzer=SureTurn(params=SmartTurnParams(stop_secs=TURN_FALLBACK_SECS)),
                         wait_for_transcript=True,
                     )
