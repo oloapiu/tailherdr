@@ -349,8 +349,8 @@ TAILHERDR_PUSH=on
   "Finished after 12 min" when an agent stops after working for a minute or
   more. Nothing from the terminal is ever in a notification.
 - **A tap** opens tailherdr on that agent.
-- **Not for what you are looking at:** a device that has the page in view on
-  that agent is not notified about it. It is told about the other agents.
+- **Not while the page is open:** a device that has the page in view is not
+  notified, whichever agent it shows. The page shows every agent's state.
 - **Not during a call:** a device on a voice call gets no notifications. The
   call says when an agent waits or finishes, and a tap on a notification
   reloads the page, which would end the call.

@@ -256,8 +256,8 @@ async function focusAgent(body) {
 const pushStore = cfg.pushFile ? push.openStore(cfg.pushFile) : null;
 // When each device last had the page in view: the page says so with every
 // check of the state it makes while it is visible, and stops when it is put
-// away. A device looking at an agent is not told about that agent. HERE_MS
-// is a little over two of the page's checks.
+// away. A device with the page in view is not notified: the page shows every
+// agent's state. HERE_MS is a little over two of the page's checks.
 const lastHere = new Map();
 // When each device last said it was on a voice call. The call itself says when
 // an agent waits or finishes, and a tap on a notification reloads the page,
@@ -323,17 +323,14 @@ if (pushStore) {
       const at = Date.now();
       const { title, body } = wording(event);
       const tell = (device) => pushSend(device, title, body, event.pane.pane_id);
-      // Only a device that may be looking at this very agent is in doubt: it
-      // had the page in view a moment ago, and the page shows the agent in
-      // front. It gets HERE_MS to show that it still is. Every other device
-      // is told at once.
-      const inFront = event.pane.pane_id === state.focused_pane_id;
+      // A device that had the page in view a moment ago is in doubt. It gets
+      // HERE_MS to show that it still has. Every other device is told at once.
       const all = pushStore.devices();
       const devices = all.filter((d) => at - (lastCall.get(d.id) || 0) >= HERE_MS);
       if (devices.length < all.length) log(`push: ${all.length - devices.length} device(s) on a call, not notified`);
-      const unsure = devices.filter((d) => inFront && at - (lastHere.get(d.id) || 0) < HERE_MS);
+      const unsure = devices.filter((d) => at - (lastHere.get(d.id) || 0) < HERE_MS);
       const what = event.kind === 'waiting' ? 'is waiting' : 'finished';
-      log(`push: an agent ${what}, telling ${devices.length - unsure.length} of ${devices.length} device(s)${unsure.length ? `, ${unsure.length} may be looking` : ''}`);
+      log(`push: an agent ${what}, telling ${devices.length - unsure.length} of ${devices.length} device(s)${unsure.length ? `, ${unsure.length} may have the page open` : ''}`);
       devices.filter((d) => !unsure.includes(d)).forEach(tell);
       if (unsure.length) {
         setTimeout(() => {
