@@ -63,7 +63,11 @@ from .watch import POLL_SECS, Activity, Watch, event_text, is_event, picked_text
 AUDIO_IN_RATE = 16000
 AUDIO_OUT_RATE = 22050
 
-# How long a silence ends the user's turn when the turn model is unsure.
+# How sure the turn model must be that the user has finished. Pipecat's own
+# bar is 0.5, which closed the turn on a pause for thought.
+TURN_SURE = 0.75
+
+# How long a silence ends the user's turn when the turn model is not that sure.
 TURN_FALLBACK_SECS = 1.0
 
 # A turn that nothing else ended is over after this much silence. That is the
@@ -100,6 +104,15 @@ def _log_only_what_is_heard() -> None:
 
     logger.remove()
     logger.add(sys.stderr, level="TRACE" if {"-v", "--verbose"} & set(sys.argv) else "DEBUG", filter=keep)
+
+
+class SureTurn(LocalSmartTurnAnalyzerV3):
+    """The turn model, with our own bar for "the user has finished"."""
+
+    def _predict_endpoint(self, audio_array):
+        result = super()._predict_endpoint(audio_array)
+        result["prediction"] = 1 if result["probability"] > TURN_SURE else 0
+        return result
 
 
 class HeardSTT(NvidiaSTTService):
@@ -279,7 +292,7 @@ async def bot(runner_args: RunnerArguments) -> None:
                 start=[TranscriptionUserTurnStartStrategy()],
                 stop=[
                     TurnAnalyzerUserTurnStopStrategy(
-                        turn_analyzer=LocalSmartTurnAnalyzerV3(params=SmartTurnParams(stop_secs=TURN_FALLBACK_SECS)),
+                        turn_analyzer=SureTurn(params=SmartTurnParams(stop_secs=TURN_FALLBACK_SECS)),
                         wait_for_transcript=True,
                     )
                 ]
