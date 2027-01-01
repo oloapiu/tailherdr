@@ -617,34 +617,76 @@ body.calling #composer { display: none; }
 #call-mute[aria-pressed="true"] .slash { display: inline; }
 #call-end { --tint: var(--alert); margin-left: 6px; color: #fff; }
 
-/* A call in a pocket: a black cover that takes every touch, and a knob to
-   slide to the end of its track to take the cover off. */
+/* A call in a pocket: a sheet of frosted glass over everything that takes
+   every touch, and a knob to slide to the end of its track to take it off.
+   Its light is the colour of the call's state, as on the call bar. */
 #touchlock {
+  --tone: #7d8ba3;
   position: fixed;
   inset: 0;
   z-index: 20;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 24px;
-  padding: 0 32px;
-  background: #000;
+  display: grid;
+  place-items: center;
+  padding: 0 20px;
+  background:
+    radial-gradient(120% 50% at 50% 0, color-mix(in srgb, var(--tone) 24%, transparent), transparent 72%),
+    rgba(8, 10, 13, 0.68);
+  -webkit-backdrop-filter: blur(26px) saturate(170%);
+  backdrop-filter: blur(26px) saturate(170%);
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
 #touchlock[hidden] { display: none; }
-#touchlock-state { margin: 0; color: #6b7380; font-size: 15px; }
+#touchlock[data-state="listening"],
+#touchlock[data-state="hearing"] { --tone: var(--ok); }
+#touchlock[data-state="thinking"] { --tone: var(--busy); }
+#touchlock[data-state="speaking"] { --tone: var(--accent); }
+#touchlock[data-state="muted"],
+#touchlock[data-state="lost"] { --tone: var(--alert); }
+/* The words and the slider sit straight on the glass. */
+#touchlock-card {
+  width: 100%;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  padding: 0 12px;
+}
+#touchlock[data-state="thinking"] #touchlock-state::before,
+#touchlock[data-state="lost"] #touchlock-state::before { animation: call-pulse 1s ease-in-out infinite; }
+#touchlock-state { display: flex; align-items: center; gap: 8px; margin: 0; color: #e6ebf1; font-size: 15px; font-weight: 600; }
+#touchlock-state::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--tone);
+  box-shadow: 0 0 10px var(--tone);
+}
+#touchlock[data-state="hold"] #touchlock-state { color: var(--muted); }
+#touchlock[data-state="hold"] #touchlock-state::before { background: transparent; box-shadow: inset 0 0 0 2px var(--muted); }
+/* The call's caption. A fixed height that shows its last lines, so that the
+   knob below never moves under a finger. */
+#touchlock-text {
+  width: 100%;
+  height: 132px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+#touchlock-line { margin: 0; color: #c3cad4; font-size: 16px; line-height: 22px; text-align: center; overflow-wrap: anywhere; }
+#touchlock-line b { font-weight: 600; color: var(--muted); }
 #touchlock-track {
   position: relative;
   width: 100%;
-  max-width: 300px;
   height: 56px;
   border-radius: 999px;
-  background: #101318;
-  box-shadow: inset 0 0 0 1px #232830;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 #touchlock-track span {
   position: absolute;
@@ -652,7 +694,7 @@ body.calling #composer { display: none; }
   display: grid;
   place-items: center;
   padding-left: 40px;
-  color: #59616d;
+  color: var(--muted);
   font-size: 15px;
 }
 #touchlock-knob {
@@ -663,11 +705,15 @@ body.calling #composer { display: none; }
   height: 48px;
   border: 0;
   border-radius: 50%;
-  color: #aeb6c2;
-  background: #262c35;
+  color: #f2f5f9;
+  background: var(--orb), color-mix(in srgb, var(--tone) 32%, transparent);
+  box-shadow: var(--glass-edge), 0 0 16px color-mix(in srgb, var(--tone) 40%, transparent);
   font-size: 24px;
   line-height: 1;
   touch-action: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  #touchlock-state::before { animation: none !important; }
 }
 
 /* The microphone shows the call: a ring that breathes while it listens,

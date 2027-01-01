@@ -276,8 +276,8 @@ To turn voice off again, remove the `TAILHERDR_VOICE_URL` line from
 ### Good to know about calls
 
 - For a call with the phone in a pocket, the lock button in the call bar
-  covers the screen in black and takes every touch until you slide its knob
-  to the end. The call goes on. A page cannot stop the phone's own gestures,
+  covers the screen with frosted glass and takes every touch until you slide
+  its knob to the end. The call goes on, and its state and caption stay in view. A page cannot stop the phone's own gestures,
   such as the swipe that leaves the app, which ends the call.
 - A coding agent cannot tell that you are listening instead of reading. Every
   message sent by voice therefore starts with a short note: voice mode, reply

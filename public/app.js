@@ -1836,6 +1836,7 @@
     const screen = c.screen || {};
     $('call-state').textContent = CALL_STATES[now];
     $('touchlock-state').textContent = CALL_STATES[now];
+    $('touchlock').dataset.state = now;
     // With a service that can go on hold, a tap here wakes it or holds it.
     $('call-status').classList.toggle('tappable', typeof screen.awake === 'boolean' && c.ready && !c.lost);
     const waiting = screen.draft || screen.question;
@@ -1869,6 +1870,12 @@
       b.textContent = 'You: ';
       line.append(b, c.heard);
     }
+
+    // The locked screen shows the same words. A tap does nothing there, so
+    // on hold it only names the phrase.
+    const cover = $('touchlock-line');
+    if (asleep) cover.textContent = screen.wake_phrase ? `Say “${screen.wake_phrase}” to wake it.` : '';
+    else cover.replaceChildren(...line.cloneNode(true).childNodes);
 
     // Rebuilt only when what is waiting changes, so a button is never swapped
     // out from under a finger by a new line of speech.
