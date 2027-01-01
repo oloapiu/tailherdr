@@ -652,8 +652,9 @@
     try {
       // A device that gets notifications says when its page is in view, so
       // that it is not also notified of what it can see, and when it is on a
-      // call, where the voice says it and a tap would end the call.
-      const onCall = document.body.classList.contains('calling') ? '&call=1' : '';
+      // call, where the voice says it and a tap would end the call. A call
+      // whose line is lost says nothing, so it does not count.
+      const onCall = document.body.classList.contains('calling') && $('callbar').dataset.state !== 'lost' ? '&call=1' : '';
       state = await api('GET', pushId && !document.hidden ? `api/state?here=${pushId}${onCall}` : 'api/state');
       stateError = '';
       noteFinished();
