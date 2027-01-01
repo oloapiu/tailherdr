@@ -254,12 +254,13 @@ async function focusAgent(body) {
 // while (see lib/watch.js). The message is encrypted for that device; it
 // carries the workspace's name and one short line, never terminal content.
 const pushStore = cfg.pushFile ? push.openStore(cfg.pushFile) : null;
-// When each device last had the page in view. A device looking at an agent
-// is not told about that agent; HERE_MS is how long it gets to show it is
-// looking, a little over two of the page's own checks.
+// When each device last had the page in view: the page says so with every
+// check of the state it makes while it is visible, and stops when it is put
+// away. A device looking at an agent is not told about that agent. HERE_MS
+// is a little over two of the page's checks.
 const lastHere = new Map();
 const HERE_MS = 6000;
-const PUSH_CHECK_MS = 10000;
+const PUSH_CHECK_MS = 5000;
 
 async function pushSend(device, title, body, paneId) {
   const navigate = `https://${cfg.host}${device.where}${paneId ? '?pane=' + encodeURIComponent(paneId) : ''}`;
@@ -275,6 +276,8 @@ async function pushSend(device, title, body, paneId) {
     log('push: a device has unsubscribed, forgotten');
   } else if (status < 200 || status > 299) {
     log(`push: the push service answered ${status}`);
+  } else {
+    log('push: sent, the push service accepted it');
   }
   return status;
 }
@@ -314,16 +317,25 @@ if (pushStore) {
     }
     for (const event of look(state.panes, Date.now())) {
       const at = Date.now();
+      const { title, body } = wording(event);
+      const tell = (device) => pushSend(device, title, body, event.pane.pane_id);
+      // Only a device that may be looking at this very agent is in doubt: it
+      // had the page in view a moment ago, and the page shows the agent in
+      // front. It gets HERE_MS to show that it still is. Every other device
+      // is told at once.
       const inFront = event.pane.pane_id === state.focused_pane_id;
-      setTimeout(() => {
-        // The page shows the agent in front: a device that had it in view
-        // since then has seen this for itself.
-        const devices = pushStore.devices();
-        const tell = devices.filter((d) => !(inFront && (lastHere.get(d.id) || 0) > at));
-        log(`push: an agent ${event.kind === 'waiting' ? 'is waiting' : 'finished'}, telling ${tell.length} of ${devices.length} device(s)`);
-        const { title, body } = wording(event);
-        for (const device of tell) pushSend(device, title, body, event.pane.pane_id);
-      }, HERE_MS).unref();
+      const devices = pushStore.devices();
+      const unsure = devices.filter((d) => inFront && at - (lastHere.get(d.id) || 0) < HERE_MS);
+      const what = event.kind === 'waiting' ? 'is waiting' : 'finished';
+      log(`push: an agent ${what}, telling ${devices.length - unsure.length} of ${devices.length} device(s)${unsure.length ? `, ${unsure.length} may be looking` : ''}`);
+      devices.filter((d) => !unsure.includes(d)).forEach(tell);
+      if (unsure.length) {
+        setTimeout(() => {
+          const left = unsure.filter((d) => (lastHere.get(d.id) || 0) <= at);
+          log(left.length ? `push: ${left.length} device(s) had put the page away, telling them` : 'push: it was in view, nothing sent');
+          left.forEach(tell);
+        }, HERE_MS).unref();
+      }
     }
   };
   setInterval(check, PUSH_CHECK_MS).unref();
