@@ -12,6 +12,8 @@ memory.py), and only on the user's own words.
 
 from __future__ import annotations
 
+import asyncio
+
 from loguru import logger
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
@@ -21,7 +23,7 @@ from pipecat.services.llm_service import FunctionCallParams
 from . import herdr
 from .config import Config
 from .memory import Memory, MemoryError_
-from .session import Dialog, Draft, Refused, Session, clean_prompt, dialog_text, parse_dialog, without_note
+from .session import AUTO_SEND_SECS, Dialog, Draft, Refused, Session, clean_prompt, dialog_text, parse_dialog, without_note
 
 # What a model reads of a pane is capped: long output is slow to process and
 # mostly noise for a spoken answer.
@@ -56,7 +58,7 @@ DRAFT_PROMPT = FunctionSchema(
     name="draft_prompt",
     description=(
         "Propose a message for a coding agent, when the user says something that is meant for the agent. "
-        "It is read back to the user, who then decides; if the user switched auto-send on, it is sent at once."
+        "It is read back to the user, who then decides; if the user switched auto-send on, it is shown to them and sent after a moment."
     ),
     properties={
         "agent": {"type": "string", "description": AGENT},
@@ -240,6 +242,26 @@ def register(llm, cfg: Config, session: Session, watch=None, attention=None, mem
                 )
         await params.result_callback({"note": note, **result})
 
+    counting: set[asyncio.Task] = set()
+
+    async def send_when_counted(draft: Draft) -> None:
+        """The end of an auto-send countdown. Like a press on Send, the outcome
+        is spoken by the service itself."""
+        try:
+            await asyncio.sleep(AUTO_SEND_SECS)
+            if not session.counting(draft):
+                return
+            try:
+                said = await session.send(unheard=True)
+            except Refused as why:
+                said = str(why)
+            except herdr.HerdrError as err:
+                logger.warning(f"herdr failed: {err.code}: {err}")
+                said = f"Not sent: herdr reported {err.code.replace('_', ' ')}."
+            await llm.push_frame(TTSSpeakFrame(said))
+        finally:
+            counting.discard(asyncio.current_task())
+
     async def draft_prompt(params: FunctionCallParams) -> None:
         said = str(params.arguments.get("agent") or "")
         text = clean_prompt(str(params.arguments.get("text", "")))
@@ -266,9 +288,17 @@ def register(llm, cfg: Config, session: Session, watch=None, attention=None, mem
             return
         # The service reads the draft back itself, word for word, and the model
         # does not get another turn: what the user hears is what would be sent.
-        read_back = session.hold_draft(Draft(agent.name, agent.pane_id, text))
-        if session.sends_at_once:
-            await act(params, session.send(unheard=True))
+        draft = Draft(agent.name, agent.pane_id, text)
+        read_back = session.hold_draft(draft)
+        if session.sends_unasked:
+            # Auto-send: the draft waits on the page like any other, and is
+            # sent after a moment unless the user drops it or speaks again.
+            session.count_down()
+            counting.add(asyncio.create_task(send_when_counted(draft)))
+            await params.result_callback(
+                {"status": "Not sent yet. The message is on the user's screen and goes out in a moment unless they stop it."},
+                properties=FunctionCallResultProperties(run_llm=False),
+            )
             return
         await params.llm.push_frame(TTSSpeakFrame(read_back))
         await params.result_callback(

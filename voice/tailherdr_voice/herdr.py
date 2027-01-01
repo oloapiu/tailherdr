@@ -138,13 +138,22 @@ def find_agent(agents: list[Agent], said: str) -> Agent | None:
     return partial[0] if len(partial) == 1 else None
 
 
+# Claude Code scrolls its own view, and herdr can only read what that view
+# shows. While it is scrolled up it prints this hint; the key it names brings
+# the view back to the latest output. herdr has no name for that key, so its
+# terminal sequence is sent as it is.
+SCROLLED_UP = "Jump to bottom (ctrl+end)"
+CTRL_END = "\x1b[1;5F"
+
+
 async def read_agent(cfg: Config, agent: Agent, lines: int) -> str:
     """The last `lines` lines an agent printed, as plain text."""
-    out = await run(
-        cfg,
-        ["pane", "read", agent.pane_id, "--source", "recent-unwrapped", "--lines", str(lines), "--format", "text"],
-        text=True,
-    )
+    read = ["pane", "read", agent.pane_id, "--source", "recent-unwrapped", "--lines", str(lines), "--format", "text"]
+    out = await run(cfg, read, text=True)
+    if SCROLLED_UP in out:
+        await run(cfg, ["pane", "send-text", agent.pane_id, CTRL_END], text=True)
+        await asyncio.sleep(0.3)
+        out = await run(cfg, read, text=True)
     cleaned = [_CONTROL.sub("", line).rstrip() for line in out.splitlines()]
     return "\n".join(cleaned).strip("\n")
 

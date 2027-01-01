@@ -47,6 +47,11 @@ MAX_PROMPT_CHARS = 2000
 # agents: the user's answer should stay about the message.
 HOLD_QUIET_SECS = 30.0
 
+# Auto-send: how long a message shows on the page before it goes out. The
+# user's turn can end on a pause for thought; speaking again within this time
+# stops the send, and the message waits like any other draft.
+AUTO_SEND_SECS = 2.0
+
 # After declining a question, how long to wait for the agent to take a message.
 DECLINE_WAIT_SECS = 4.0
 
@@ -162,6 +167,7 @@ class Session:
         self._users_turn = False
         # Set by the user on the page: a draft is sent without asking.
         self.auto_send = False
+        self._counting = False
         # Called whenever `screen` would give something else.
         self.on_change = lambda: None
         # Told the pane a message went to, so its answer is watched for.
@@ -175,7 +181,15 @@ class Session:
             "focus": {"agent": self._focus[0], "pane_id": self._focus[1], "number": self._numbers.get(self._focus[1])}
             if self._focus
             else None,
-            "draft": {"agent": draft.agent, "pane_id": draft.pane_id, "text": draft.text} if draft else None,
+            "draft": {
+                "agent": draft.agent,
+                "pane_id": draft.pane_id,
+                "text": draft.text,
+                # Seconds until it is sent without being asked for, or None.
+                "countdown": AUTO_SEND_SECS if self._counting else None,
+            }
+            if draft
+            else None,
             "question": {
                 "agent": dialog.agent,
                 "pane_id": dialog.pane_id,
@@ -189,7 +203,7 @@ class Session:
     def _set(self, *, draft=..., dialog=..., focus=...) -> None:
         before = self.screen()
         if draft is not ...:
-            self._draft = draft
+            self._draft, self._counting = draft, False
         if dialog is not ...:
             self._dialog = dialog
         if focus is not ...:
@@ -295,8 +309,23 @@ class Session:
         self._set(draft=draft, focus=(draft.agent, draft.pane_id))
         return f"Message for {draft.agent}: {_sentence(draft.text)} Send it?"
 
+    def count_down(self) -> None:
+        """Auto-send: the draft that waits goes out in AUTO_SEND_SECS."""
+        self._counting = True
+        self.on_change()
+
+    def stop_countdown(self) -> None:
+        """The user spoke again: the draft waits for their answer after all."""
+        if self._counting:
+            self._counting = False
+            self.on_change()
+
+    def counting(self, draft: Draft) -> bool:
+        """True while this very draft still waits and its countdown runs."""
+        return self._counting and self._draft is draft
+
     @property
-    def sends_at_once(self) -> bool:
+    def sends_unasked(self) -> bool:
         """True when the user switched auto-send on and this turn is theirs:
         news from the service never sends anything."""
         return self.auto_send and self._users_turn

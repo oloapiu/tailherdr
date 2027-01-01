@@ -287,7 +287,9 @@ To turn voice off again, remove the `TAILHERDR_VOICE_URL` line from
   a call best: their questions come as plain text, which you just answer.
 - A new instruction is read back before it is sent. A reply to something an
   agent just asked is sent at once. With **Auto-send** switched on in the call
-  bar, new instructions also go out at once, and you hear what was sent.
+  bar, a new instruction shows on the page and goes out by itself after two
+  seconds, and you hear what was sent. Speak again in that time and it waits
+  for you, like any other draft; Drop stops it.
 - A call cannot interrupt an agent that is working. Press Escape on the key
   strip.
 - The buttons on the call bar cover yes and no. For another option of a prompt,
@@ -481,8 +483,8 @@ text and your agents:
 - Nothing is sent or answered in the same turn in which the model drafted the
   message or read the agent. You have to speak, or press a button, in between.
   Auto-send lifts this for drafted messages: the model's wording of what you
-  said then goes out unheard, which you only learn from the "Sent" that
-  follows. It is off until you switch it on, and it never applies to approval
+  said then goes out without your yes. It shows on the page for two seconds
+  first, and the "Sent" that follows says it aloud. It is off until you switch it on, and it never applies to approval
   prompts or to turns the service starts itself.
 - A draft is read back by the service word for word, and exactly that text is
   sent. An approval prompt is only answered if it is still the one that was

@@ -1897,10 +1897,14 @@
       c.actionsKey = key;
       actions.textContent = '';
       if (screen.draft) {
-        actions.append(
-          actionButton('Drop', false, () => callAsk(c, 'drop')),
-          actionButton('Send', true, () => callAsk(c, 'send')),
-        );
+        const send = actionButton('Send', true, () => callAsk(c, 'send'));
+        // Auto-send: the button fills up over the time left before the
+        // message goes out by itself.
+        if (screen.draft.countdown) {
+          send.classList.add('counting');
+          send.style.setProperty('--secs', `${screen.draft.countdown}s`);
+        }
+        actions.append(actionButton('Drop', false, () => callAsk(c, 'drop')), send);
       } else if (screen.question) {
         const q = screen.question;
         actions.append(actionButton('Decline', false, () => callAsk(c, 'answer', { agent: q.agent, choice: 'no' })));
@@ -2024,6 +2028,11 @@
           }
           c.screen = d;
           c.busy = false;
+          // A countdown means the model is done: the buttons work at once.
+          if (d.draft && d.draft.countdown) {
+            clearTimeout(c.thinkTimer);
+            c.thinking = false;
+          }
           followCall(c);
         }
         break;

@@ -6,6 +6,7 @@ from tailherdr_voice import herdr, session
 from tailherdr_voice.config import Config
 from tailherdr_voice.herdr import Agent
 from tailherdr_voice.session import (
+    AUTO_SEND_SECS,
     Dialog,
     Draft,
     Refused,
@@ -294,7 +295,7 @@ def test_the_screen_shows_what_is_waiting_and_buttons_need_no_later_turn(world):
     seen = []
     s.on_change = lambda: seen.append(s.screen())
     s.hold_draft(DRAFT)
-    assert seen[-1]["draft"] == {"agent": "webshop", "pane_id": "w1:p1", "text": "Add a coupon field"}
+    assert seen[-1]["draft"] == {"agent": "webshop", "pane_id": "w1:p1", "text": "Add a coupon field", "countdown": None}
     assert seen[-1]["focus"] == {"agent": "webshop", "pane_id": "w1:p1", "number": None}
     assert run(s.send(by_user=True)) == "Sent to webshop. I'll tell you when it answers."  # same turn: the user pressed Send
     assert seen[-1]["draft"] is None
@@ -354,17 +355,17 @@ def test_no_name_means_the_current_agent(world):
 
 def test_auto_send_sends_the_draft_unheard_and_says_what_went_out(world):
     s = new(NOTE)
-    assert not s.sends_at_once
+    assert not s.sends_unasked
     s.set_auto_send(True)
-    assert s.sends_at_once and s.screen()["auto_send"] is True
+    assert s.sends_unasked and s.screen()["auto_send"] is True
     s.hold_draft(DRAFT)
     assert run(s.send(unheard=True)) == "Sent to webshop: Add a coupon field. I'll tell you when it answers."
     assert world["sent"] == [("prompt", "w1:p1", f"[{NOTE}] Add a coupon field")]
     # News from the service never sends anything, auto-send or not.
     s.service_spoke()
-    assert not s.sends_at_once
+    assert not s.sends_unasked
     s.user_spoke()
-    assert s.sends_at_once
+    assert s.sends_unasked
 
 
 def test_notes_change_only_on_the_users_own_words():
@@ -378,3 +379,44 @@ def test_notes_change_only_on_the_users_own_words():
     assert s.own_words()
     s.service_spoke()
     assert not s.own_words()  # the model runs on news, not on the user
+
+
+# --- auto-send: the draft waits on the page and goes out after a countdown
+
+
+def test_a_countdown_shows_on_the_page_and_belongs_to_one_draft(world):
+    s = new()
+    s.hold_draft(DRAFT)
+    assert s.screen()["draft"]["countdown"] is None and not s.counting(DRAFT)
+    s.count_down()
+    assert s.screen()["draft"]["countdown"] == AUTO_SEND_SECS and s.counting(DRAFT)
+    longer = Draft(DRAFT.agent, DRAFT.pane_id, "Add a coupon field and a test.")
+    s.hold_draft(longer)  # drafted again: the old countdown is over, a new one has to be started
+    assert not s.counting(DRAFT) and not s.counting(longer)
+    assert s.screen()["draft"]["countdown"] is None
+
+
+def test_speaking_again_stops_the_countdown_and_the_draft_waits(world):
+    s, changes = new(), []
+    s.hold_draft(DRAFT)
+    s.count_down()
+    s.on_change = lambda: changes.append(s.screen()["draft"]["countdown"])
+    s.stop_countdown()
+    s.stop_countdown()  # the page is told once
+    assert changes == [None]
+    assert not s.counting(DRAFT) and s.screen()["draft"]["text"] == DRAFT.text
+    s.on_change = lambda: None
+    s.user_spoke()
+    assert "Sent to webshop" in run(s.send())  # their "yes" still sends it
+
+
+def test_a_dropped_or_sent_draft_no_longer_counts(world):
+    s = new()
+    s.hold_draft(DRAFT)
+    s.count_down()
+    s.drop_draft()
+    assert not s.counting(DRAFT)
+    s.hold_draft(DRAFT)
+    s.count_down()
+    assert "Sent to webshop: Add a coupon field." in run(s.send(unheard=True))
+    assert not s.counting(DRAFT) and world["sent"]

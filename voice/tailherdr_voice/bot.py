@@ -63,6 +63,9 @@ from .watch import POLL_SECS, Activity, Watch, event_text, is_event, picked_text
 AUDIO_IN_RATE = 16000
 AUDIO_OUT_RATE = 22050
 
+# How long a silence makes the turn model look whether the user has finished.
+VAD_STOP_SECS = 0.25
+
 # How sure the turn model must be that the user has finished. Pipecat's own
 # bar is 0.5, which closed the turn on a pause for thought.
 TURN_SURE = 0.75
@@ -186,6 +189,7 @@ class TurnGate(FrameProcessor):
         if isinstance(frame, UserStartedSpeakingFrame):
             activity.user_speaking = True
             activity.run_over()  # talking over a reply ends it
+            self._session.stop_countdown()  # and a message about to go out waits
         elif isinstance(frame, UserStoppedSpeakingFrame):
             activity.user_speaking = False
             activity.touch()
@@ -278,7 +282,7 @@ async def bot(runner_args: RunnerArguments) -> None:
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(
-            vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=0.2)),
+            vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=VAD_STOP_SECS)),
             # The user is not heard until the greeting has played.
             user_mute_strategies=[MuteUntilFirstBotCompleteUserMuteStrategy()],
             # A turn without recognized words is left alone: the model has

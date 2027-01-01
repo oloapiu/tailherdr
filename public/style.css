@@ -780,6 +780,13 @@ body.calling #composer { display: none; }
   white-space: nowrap;
 }
 #call-actions button:disabled { opacity: 0.5; cursor: default; }
+/* Auto-send: Send fills from the left over the seconds left, then the
+   message goes out. */
+#call-actions button.counting {
+  background: linear-gradient(90deg, var(--accent) 50%, color-mix(in srgb, var(--accent) 55%, #c9d3df) 50%) 100% 0 / 200% 100%;
+  animation: counting var(--secs, 2s) linear forwards;
+}
+@keyframes counting { to { background-position: 0 0; } }
 
 #call-card { padding: 14px 16px; font-size: 15px; line-height: 20px; color: var(--text); }
 #call-card[hidden] { display: none; }

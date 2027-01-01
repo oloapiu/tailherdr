@@ -29,3 +29,38 @@ def test_find_refuses_an_unknown_or_ambiguous_name():
     assert find_agent(agents, "a") is None  # in "api", "api 2" and "web"
     assert find_agent(agents, "api").name == "api"  # an exact name wins over partial ones
     assert find_agent(agents, "api 2").name == "api 2"
+
+
+def test_a_scrolled_view_is_brought_back_before_it_is_read(monkeypatch):
+    import asyncio
+
+    from tailherdr_voice import herdr
+    from tailherdr_voice.config import Config
+
+    calls, screens = [], ["old output\n  98   " + herdr.SCROLLED_UP + " ↓\n❯", "the latest reply\n❯"]
+
+    async def run(cfg, args, *, text=False):
+        calls.append(args[:2] + args[3:4] if args[1] == "send-text" else args[:2])
+        return screens.pop(0) if args[1] == "read" else ""
+
+    monkeypatch.setattr(herdr, "run", run)
+    out = asyncio.run(herdr.read_agent(Config(), agent("webshop"), 40))
+    assert out == "the latest reply\n❯"
+    assert calls == [["pane", "read"], ["pane", "send-text", herdr.CTRL_END], ["pane", "read"]]
+
+
+def test_a_view_at_the_bottom_is_read_once_and_gets_no_key(monkeypatch):
+    import asyncio
+
+    from tailherdr_voice import herdr
+    from tailherdr_voice.config import Config
+
+    calls = []
+
+    async def run(cfg, args, *, text=False):
+        calls.append(args[1])
+        return "the latest reply\n❯"
+
+    monkeypatch.setattr(herdr, "run", run)
+    assert asyncio.run(herdr.read_agent(Config(), agent("webshop"), 40)) == "the latest reply\n❯"
+    assert calls == ["read"]
