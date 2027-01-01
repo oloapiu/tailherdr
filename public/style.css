@@ -783,13 +783,15 @@ body.calling #composer { display: none; }
 
 #call-card { padding: 14px 16px; font-size: 15px; line-height: 20px; color: var(--text); }
 #call-card[hidden] { display: none; }
+/* A long message scrolls. The height ends mid-line, so a cut line shows
+   that there is more. */
 #call-card-text {
   margin: 0;
   overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 6;
-  overflow: hidden;
+  max-height: 130px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 #call-card-text b { font-weight: 600; color: var(--muted); }
 

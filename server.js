@@ -259,6 +259,10 @@ const pushStore = cfg.pushFile ? push.openStore(cfg.pushFile) : null;
 // away. A device looking at an agent is not told about that agent. HERE_MS
 // is a little over two of the page's checks.
 const lastHere = new Map();
+// When each device last said it was on a voice call. The call itself says when
+// an agent waits or finishes, and a tap on a notification reloads the page,
+// which ends the call: such a device is not notified at all.
+const lastCall = new Map();
 const HERE_MS = 6000;
 const PUSH_CHECK_MS = 5000;
 
@@ -324,7 +328,9 @@ if (pushStore) {
       // front. It gets HERE_MS to show that it still is. Every other device
       // is told at once.
       const inFront = event.pane.pane_id === state.focused_pane_id;
-      const devices = pushStore.devices();
+      const all = pushStore.devices();
+      const devices = all.filter((d) => at - (lastCall.get(d.id) || 0) >= HERE_MS);
+      if (devices.length < all.length) log(`push: ${all.length - devices.length} device(s) on a call, not notified`);
       const unsure = devices.filter((d) => inFront && at - (lastHere.get(d.id) || 0) < HERE_MS);
       const what = event.kind === 'waiting' ? 'is waiting' : 'finished';
       log(`push: an agent ${what}, telling ${devices.length - unsure.length} of ${devices.length} device(s)${unsure.length ? `, ${unsure.length} may be looking` : ''}`);
@@ -604,7 +610,10 @@ async function route(req, res, ctx) {
     if (pathname === '/api/state' && req.method === 'GET') {
       // A subscribed device says so while its page is in view.
       const here = ctx.query.get('here');
-      if (here && pushStore && pushStore.devices().some((d) => d.id === here)) lastHere.set(here, Date.now());
+      if (here && pushStore && pushStore.devices().some((d) => d.id === here)) {
+        lastHere.set(here, Date.now());
+        if (ctx.query.get('call') === '1') lastCall.set(here, Date.now());
+      }
       return sendJson(res, 200, await getState());
     }
     if (pathname === '/api/push/on' && req.method === 'POST') {

@@ -378,6 +378,7 @@ async def bot(runner_args: RunnerArguments) -> None:
         screen_changed()
 
     session.on_change = screen_changed
+    session.on_sent = watch.sent
     attention.on_change = attention_changed
 
     @task.rtvi.event_handler("on_client_message")

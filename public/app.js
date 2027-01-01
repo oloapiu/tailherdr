@@ -651,8 +651,10 @@
     let moved = false;
     try {
       // A device that gets notifications says when its page is in view, so
-      // that it is not also notified of what it can see.
-      state = await api('GET', pushId && !document.hidden ? 'api/state?here=' + pushId : 'api/state');
+      // that it is not also notified of what it can see, and when it is on a
+      // call, where the voice says it and a tap would end the call.
+      const onCall = document.body.classList.contains('calling') ? '&call=1' : '';
+      state = await api('GET', pushId && !document.hidden ? `api/state?here=${pushId}${onCall}` : 'api/state');
       stateError = '';
       noteFinished();
       pushResume();
@@ -1848,12 +1850,18 @@
     // A message that waits for its yes is shown in full on a card over the
     // bottom of the terminal. An agent's own question is on the terminal.
     const card = $('call-card-text');
-    card.textContent = '';
+    const shown = screen.draft ? `${screen.draft.agent}\n${screen.draft.text}` : '';
     $('call-card').hidden = !screen.draft;
-    if (screen.draft) {
-      const b = document.createElement('b');
-      b.textContent = `Message for ${screen.draft.agent}: `;
-      card.append(b, screen.draft.text);
+    // Written only when it changes, so the place the user scrolled to stays.
+    if (card.dataset.shown !== shown) {
+      card.dataset.shown = shown;
+      card.textContent = '';
+      if (screen.draft) {
+        const b = document.createElement('b');
+        b.textContent = `Message for ${screen.draft.agent}: `;
+        card.append(b, screen.draft.text);
+      }
+      card.scrollTop = 0;
     }
 
     const line = $('call-line');

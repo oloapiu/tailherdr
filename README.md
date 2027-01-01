@@ -165,7 +165,7 @@ During a call the composer makes room for a call bar. Its first row shows
 whether the service is listening, thinking or speaking and which agent the call
 is on, next to the Auto-send switch, mute and end. Below that is what it last
 said. A message that waits for your yes is shown in full on a card over the
-bottom of the terminal, and the bar gets Drop and Send; an approval prompt gets
+bottom of the terminal (a long one scrolls), and the bar gets Drop and Send; an approval prompt gets
 Decline and Allow. They do the same as saying yes or no. The terminal switches
 to the agent the call is about. herdr has one focus for all its screens, so it
 switches on the computer too.
@@ -351,6 +351,9 @@ TAILHERDR_PUSH=on
 - **A tap** opens tailherdr on that agent.
 - **Not for what you are looking at:** a device that has the page in view on
   that agent is not notified about it. It is told about the other agents.
+- **Not during a call:** a device on a voice call gets no notifications. The
+  call says when an agent waits or finishes, and a tap on a notification
+  reloads the page, which would end the call.
 - **Where it works:** Safari and Home Screen apps from iOS and iPadOS 18.4, and
   Safari on macOS 15.5, which show such a notification by themselves. Other
   browsers are not offered the key.

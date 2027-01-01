@@ -107,6 +107,12 @@ class Watch:
                 # Back to work, or a decision the user gave elsewhere: nothing to say any more.
                 self._queue.pop(agent.pane_id, None)
 
+    def sent(self, pane_id: str) -> None:
+        """A message has just gone to this agent. It counts as working from
+        now on: a reply that comes and goes between two looks is still news."""
+        self._status[pane_id] = "working"
+        self._queue.pop(pane_id, None)
+
     def looked(self, pane_id: str) -> None:
         """The user has just been told about this agent."""
         self._queue.pop(pane_id, None)

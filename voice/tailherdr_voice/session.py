@@ -164,6 +164,8 @@ class Session:
         self.auto_send = False
         # Called whenever `screen` would give something else.
         self.on_change = lambda: None
+        # Told the pane a message went to, so its answer is watched for.
+        self.on_sent = lambda pane_id: None
 
     def screen(self) -> dict:
         """What the page's call bar shows: the agent in focus and what is waiting on the user."""
@@ -329,6 +331,8 @@ class Session:
             raise Refused(f"Not sent: {agent.name} is now waiting for a decision. Read it to see what it asks.")
         await herdr.send_prompt(self._cfg, agent, with_note(self._cfg.agent_note, draft.text))
         logger.info(f"Prompt sent to {agent.name} ({len(draft.text)} chars)")
+        if not draft.text.startswith("/"):
+            self.on_sent(agent.pane_id)
         said = f"Sent to {agent.name}: {_sentence(draft.text)}" if unheard else f"Sent to {agent.name}."
         # A caller without a screen should know that the next move is the agent's.
         # A command is answered at once and makes no news.
@@ -398,3 +402,4 @@ class Session:
             raise Refused(f"Declined, but {agent.name} did not take a message afterwards. The message was not sent.")
         await herdr.send_prompt(self._cfg, agent, with_note(self._cfg.agent_note, message))
         logger.info(f"Prompt sent to {agent.name} after declining ({len(message)} chars)")
+        self.on_sent(agent.pane_id)

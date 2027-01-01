@@ -189,11 +189,15 @@ def test_sent_says_whose_move_it_is(world):
     s = new()
     s.hold_draft(DRAFT)
     s.user_spoke()
+    told = []
+    s.on_sent = told.append
     assert run(s.send()) == f"Sent to {DRAFT.agent}. I'll tell you when it answers."
+    assert told == [DRAFT.pane_id]  # the watcher expects an answer from this pane
     # A command makes no news, and neither does a service that does not announce.
     s.hold_draft(Draft(DRAFT.agent, DRAFT.pane_id, "/compact"))
     s.user_spoke()
     assert run(s.send()) == f"Sent to {DRAFT.agent}."
+    assert told == [DRAFT.pane_id]
     quiet = Session(Config(announce=False))
     quiet.hold_draft(DRAFT)
     quiet.user_spoke()

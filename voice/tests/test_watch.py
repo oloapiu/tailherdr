@@ -22,6 +22,25 @@ def test_finishing_is_announced_once_it_has_held():
     assert w.ready(20.0) is None  # said once
 
 
+def test_a_reply_faster_than_two_looks_is_still_announced():
+    w = Watch()
+    w.update([agent("idle")], 0.0)
+    w.sent("w1:p1")  # a message went out; the agent answered before the next look
+    w.update([agent("idle")], 1.5)
+    assert w.ready(2.0) is None
+    event = w.ready(4.5)
+    assert (event.kind, event.agent.name) == ("finished", "notes")
+
+
+def test_an_agent_slow_to_start_on_a_message_has_not_finished():
+    w = Watch()
+    w.update([agent("idle")], 0.0)
+    w.sent("w1:p1")
+    w.update([agent("idle")], 1.5)  # not started yet
+    w.update([agent("working")], 3.0)
+    assert w.ready(30.0) is None
+
+
 def test_a_pause_between_steps_is_not_finishing():
     w = Watch()
     w.update([agent("working")], 0.0)
