@@ -150,6 +150,9 @@ class HeardSTT(NvidiaSTTService):
         self._log_unheard = log_unheard
         # When the recognizer last produced words in its current stream; None in a stream that has heard nothing yet.
         self._words_at: float | None = None
+        # Whether the current stream holds speech. A short answer ("yes") is
+        # over before the recognizer has produced a word of it.
+        self._spoken = False
         # The audio of the last moments, as (bytes) chunks: the lead-in of the next stream.
         self._recent: deque[bytes] = deque()
         self._recent_bytes = 0
@@ -163,6 +166,10 @@ class HeardSTT(NvidiaSTTService):
         async for frame in super().run_stt(audio):
             yield frame
 
+    async def _handle_vad_user_started_speaking(self, frame):
+        await super()._handle_vad_user_started_speaking(frame)
+        self._spoken = True
+
     async def fresh_stream_when_quiet(self) -> None:
         """Start a new recognizer stream once the current one has heard something and then gone quiet."""
         while True:
@@ -174,8 +181,8 @@ class HeardSTT(NvidiaSTTService):
 
     async def flush(self) -> bool:
         """Have the recognizer hand over, now, the final text of what it has
-        heard. False when it holds no unfinished words."""
-        if self._words_at is None:
+        heard. False when it has heard no speech since the last time."""
+        if self._words_at is None and not self._spoken:
             return False
         self._words_at = None
         await self._fresh_stream()
@@ -189,6 +196,7 @@ class HeardSTT(NvidiaSTTService):
         old = self._audio_iterator
         if old is None or old.closed:
             return
+        self._spoken = False
         self._audio_iterator = fresh = AudioChunkIterator(self.get_event_loop())
         for chunk in self._recent:
             await fresh.put(chunk)
@@ -227,6 +235,14 @@ class FlushingTurnStop(TurnAnalyzerUserTurnStopStrategy):
         # After "not finished", the turn model's own silence rule ends the
         # turn, and the last resort (`TURN_LAST_RESORT_SECS`) waits for it.
         return self._turn_analyzer.speech_triggered
+
+    async def handle_user_turn_started(self):
+        # Words start a turn. When they are the final text asked for below, of
+        # an answer that was over before the recognizer produced a word, the
+        # turn they start has already been judged complete.
+        complete = self._flushed and self._turn_complete
+        await super().handle_user_turn_started()
+        self._flushed = self._turn_complete = complete
 
     async def _discard_pending_end_of_turn(self):
         self._flushed = False

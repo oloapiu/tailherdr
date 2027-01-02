@@ -127,3 +127,55 @@ def test_the_last_resort_waits_while_the_silence_rule_is_pending():
     assert stop.decision_scheduled
     stop._turn_analyzer = SimpleNamespace(speech_triggered=False)  # no verdict pending
     assert not stop.decision_scheduled
+
+
+def test_a_short_answer_closes_the_turn_that_its_text_starts():
+    """"Yes" is over, and judged complete, before the recognizer has produced
+    a word. Its final text, asked for at that moment, then starts the turn."""
+    stop, calls, reported, run = flushing([True])
+    stop._timeout_expired = stop._vad_stopped = False
+    stop._turn_complete = True  # the verdict, with no words yet
+    run(stop._maybe_report_user_turn_stopped())
+    assert calls == [1] and reported == []
+    run(stop.handle_user_turn_started())  # the final text arrives and starts the turn
+    stop._text, stop._transcript_finalized = "Yes", True
+    run(stop._maybe_report_user_turn_stopped())
+    assert calls == [1] and reported == [1]
+
+
+def test_a_turn_that_starts_otherwise_is_not_complete():
+    stop, calls, reported, run = flushing([])
+    stop._timeout_expired = stop._vad_stopped = False
+    stop._turn_complete = True  # a verdict, but nothing was asked of the recognizer
+    run(stop.handle_user_turn_started())
+    assert not stop._turn_complete and not stop._flushed
+
+
+def test_the_recognizer_is_asked_when_it_heard_speech_but_has_no_words_yet(monkeypatch):
+    import asyncio
+    from collections import deque
+
+    from tailherdr_voice import bot
+
+    class Stream:
+        def __init__(self, loop=None):
+            self.closed = False
+
+        async def put(self, audio):
+            pass
+
+        async def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(bot, "AudioChunkIterator", Stream)
+    stt = bot.HeardSTT.__new__(bot.HeardSTT)
+    stt._recent, stt._words_at, stt._spoken = deque(), None, False
+    stt._audio_iterator = first = Stream()
+    stt.get_event_loop = lambda: None
+    stt.create_task = lambda coro: coro.close()
+    stt._thread_task_handler = lambda: asyncio.sleep(0)
+
+    assert asyncio.run(stt.flush()) is False and not first.closed  # silence: nothing to ask for
+    stt._spoken = True  # the user said something short
+    assert asyncio.run(stt.flush()) is True and first.closed
+    assert asyncio.run(stt.flush()) is False  # and the new stream has heard nothing yet
